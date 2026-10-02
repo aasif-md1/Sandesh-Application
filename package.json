@@ -1,0 +1,4 @@
+{ "name": "sandesh", "private": true, "scripts": {
+  "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+  "dev": "concurrently -n api,web -c magenta,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"" },
+  "devDependencies": { "concurrently": "^9.0.0" } }
