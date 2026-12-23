@@ -62,7 +62,8 @@ export async function validateEnvelope(uid, room, payload) {
         typeof box.body !== 'string' || !/^[A-Za-z0-9+/]{60,1300}$/.test(box.body) ||
         Object.keys(box).some(k => !['to','type','session','body'].includes(k))) return false;
   }
-  if (targets.size || decode(ciphertext, 3700000).length < 28) return false;
+  if (targets.size || ciphertext.length + Buffer.byteLength(JSON.stringify(ratchet)) > 3850000 ||
+      decode(ciphertext, 3700000).length < 28) return false;
   const key = await readKey({ binaryKey: decode(author.publicKey, 2200) });
   await verifyProof(key, ['sandesh-send-v2', uid, roomId, messageId, replyTo, ratchet.device,
     ratchet.boxes.map(b => [b.to, b.session, b.type, b.body]), ciphertext], ratchet.proof);

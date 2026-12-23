@@ -29,6 +29,37 @@ function App() {
     setMe(user);
     setReady(true);
   };
+  const lock = () => {
+    initialPassword.current = undefined;
+    socket.disconnect();
+    setIdentity(null);
+  };
+  useEffect(() => {
+    if (!identity || !settings.autoLock) return;
+    const interval = 5 * 60 * 1000;
+    let deadline = Date.now() + interval, timer;
+    function check() {
+      clearTimeout(timer);
+      if (Date.now() >= deadline) return lock();
+      timer = setTimeout(check, deadline - Date.now());
+    }
+    function activity(event) {
+      if (!event.isTrusted || document.hidden) return;
+      if (Date.now() < deadline) deadline = Date.now() + interval;
+      check();
+    }
+    const events = ['keydown', 'pointerdown', 'wheel', 'touchstart'];
+    events.forEach(type => window.addEventListener(type, activity, { passive: true, capture: true }));
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+    check();
+    return () => {
+      clearTimeout(timer);
+      events.forEach(type => window.removeEventListener(type, activity, true));
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pageshow', check);
+    };
+  }, [identity, settings.autoLock]);
   const expire = () => {
     del('sandesh:unlock').catch(() => {});
     socket.disconnect();
@@ -77,7 +108,7 @@ function App() {
   }
   return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
     {identity?.uid === me._id
-      ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} />
+      ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
       : <Encryption key={me._id} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={setIdentity} logout={logout} />}
   </Suspense>;
 }

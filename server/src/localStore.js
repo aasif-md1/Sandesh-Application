@@ -69,7 +69,7 @@ function matches(doc, filter = {}) {
       }
       if ('$gte' in val && !(new Date(docVal) >= new Date(val.$gte))) return false;
       if ('$gt' in val) {
-        if (new Date(docVal).getTime() <= new Date(val.$gt).getTime()) return false;
+        if (key === '_id' ? docVal <= val.$gt : new Date(docVal).getTime() <= new Date(val.$gt).getTime()) return false;
       }
       if ('$lt' in val) {
         if (key === '_id' ? docVal >= val.$lt : new Date(docVal) >= new Date(val.$lt)) return false;
@@ -377,6 +377,21 @@ export const LocalRoom = {
 };
 
 export const LocalMessage = {
+  settle(targets, filter) {
+    let changed = false;
+    for (const row of store.messages) {
+      if (!row.pending?.some(t => targets.includes(t)) || !matches(row, filter)) continue;
+      changed = true;
+      row.pending = row.pending.filter(t => !targets.includes(t));
+      if (!row.pending.length) {
+        delete row.pending;
+        delete row.ciphertext;
+        row.ratchet = { v: 2, proof: row.ratchet.proof };
+        row.delivered = true;
+      }
+    }
+    if (changed) persist();
+  },
   async countDocuments(filter = {}) {
     return store.messages.filter(m => matches(m, filter)).length;
   },
@@ -414,7 +429,9 @@ export const LocalMessage = {
         return {
           then(resolve) {
             let res = [...list];
-            if (sortOpt && sortOpt.createdAt === -1) {
+            if (sortOpt?.createdAt === 1) {
+              res.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || a._id.localeCompare(b._id));
+            } else if (sortOpt && sortOpt.createdAt === -1) {
               res.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt) || b._id.localeCompare(a._id));
             }
             if (lim !== null) res = res.slice(0, lim);

@@ -3,6 +3,7 @@ import { sealCode, openCode, wrapRecovery, recoverHere } from '../../client/src/
 import { historySync } from '../../client/src/sync.js';
 import { firstUnread, parseContact, selectChats, updateFlags, toggleStar, parts, preview } from '../../client/src/inbox.js';
 import { signature, newRecoveryCode, makeIdentity, unlockIdentity, recoveryKey } from '../../client/src/crypto.js';
+import { createBackup, restoreBackup } from '../../client/src/backup.js';
 import { createTransport } from '../../client/src/ratchet.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import bcrypt from 'bcryptjs';
@@ -145,7 +146,10 @@ export function runChatTests(mongo) {
         return result;
       }, {
         get: key => structuredClone(data.get(key)),
-        setMany: entries => entries.forEach(([k, v]) => data.set(k, structuredClone(v))),
+        setMany: entries => {
+          if (data.blockWrites) throw new Error('Simulated storage full');
+          entries.forEach(([k, v]) => data.set(k, structuredClone(v)));
+        },
         del: key => data.delete(key),
         lock: (_, run) => run()
       });
@@ -153,6 +157,12 @@ export function runChatTests(mongo) {
       return engine;
     }
     const encryptFor = (sender, room, draft) => transports.get(sender).seal(room, draft);
+    const announcement = async (socket, user) => {
+      const [{ roomId, messageId, ...rest }] = await once(socket, 'message:available');
+      assert.deepEqual(rest, {});
+      const page = await request('/rooms/' + roomId + '/messages', user);
+      return [page.result.find(row => row._id === messageId)];
+    };
     const readAs = (user, message) => transports.get(user).open(message);
     await t.test('enroll once, restore with recovery key and reject a different key', async () => {
       for (const account of [alice, bob, chris]) {
@@ -203,6 +213,18 @@ export function runChatTests(mongo) {
       for (const code of [bob.userCode, rotated.result.userCode]) assert.ok(issued.includes(code));
       assert.equal((await request('/dm/connect', alice, params)).status, 403);
     });
+    await t.test('hidden activity stays out of presence lists and public profiles', async () => {
+      assert.equal((await request('/me/activity', alice, { hidden: 'yes' }, 'PATCH')).status, 400);
+      assert.equal((await request('/me/activity', alice, { hidden: true }, 'PATCH')).status, 200);
+      assert.equal((await request('/me', alice)).result.hideActivity, true);
+      const viewer = await connect(bob, otherURL);
+      assert.ok(!viewer.presence.includes(alice._id));
+      viewer.s.disconnect();
+      const profile = (await request('/rooms', bob)).result[0].members.find(m => m._id === alice._id);
+      assert.equal(profile.lastSeen, undefined);
+      assert.equal(profile.hideActivity, undefined);
+      assert.equal((await request('/me/activity', alice, { hidden: false }, 'PATCH')).status, 200);
+    });
     await t.test('concurrent prekey claims, exhaustion and refill respect room membership', async () => {
       const path = '/rooms/' + dm._id;
       const bobDevice = transports.get(bob);
@@ -238,7 +260,7 @@ export function runChatTests(mongo) {
       assert.equal((await request('/rooms/join', chris, { code: room.code })).status, 404);
       assert.ok((await send(a, 'message:send', solo)).error);
       room = (await request('/rooms', alice)).result.find(r => r._id === room._id);
-      const received = once(b, 'message:new');
+      const received = announcement(b, bob);
       const outgoing = await encryptFor(alice, room, { text: 'Private text हिन्दी' });
       assert.ok((await send(a, 'message:send', { roomId: room._id, text: 'hello' })).error);
       assert.ok((await send(a, 'message:send', { ...outgoing, text: 'hello' })).error);
@@ -274,7 +296,7 @@ export function runChatTests(mongo) {
       assert.ok((await send(b, 'message:send', { roomId, image: 'data:image/png;base64,YWJj' })).error);
       const buf = await sharp({ create: { width: 3, height: 3, channels: 3, background: 'green' } }).jpeg().toBuffer();
       const image = 'data:image/jpeg;base64,' + buf.toString('base64');
-      const photo = once(a, 'message:new');
+      const photo = announcement(a, alice);
       const packet = await encryptFor(bob, dm, { text: 'Encrypted caption', image });
       assert.ok((await send(b, 'message:send', packet)).ok);
       const [m] = await photo;
@@ -321,6 +343,31 @@ export function runChatTests(mongo) {
         assert.ok((await send(a, 'message:send', await resumed.seal(dm, draft))).ok);
       }
       const [voiceRow, photoRow] = (await request(path, alice)).result.slice(-2);
+      await t.test('read indicators cannot clear queued content, only committed device receipts do', async () => {
+        const bad = { curve: resumed.device, token: '0'.repeat(64), saved: [two._id] };
+        assert.equal((await request('/me/delivery', alice, bad)).status, 403);
+        assert.equal((await request('/me/delivery', chris, bad)).status, 403);
+        await send(a, 'read', { roomId: dm._id });
+        await resumed.receive();
+        const rows = async () => (await request(path, alice)).result;
+        assert.ok((await rows()).find(row => row._id === two._id).ciphertext);
+        await transports.get(bob).receive();
+        const page = await rows();
+        const compact = page.find(row => row._id === two._id);
+        assert.ok(compact.delivered);
+        assert.equal(compact.ciphertext, undefined);
+        assert.equal(compact.ratchet.boxes, undefined);
+        assert.equal(compact.pending, undefined);
+        const raw = db ? await connection.collection('messages').findOne({ _id: new mongoose.Types.ObjectId(two._id) })
+          : JSON.parse(await readFile(file, 'utf8')).messages.find(row => row._id === two._id);
+        for (const key of ['text', 'image', 'ciphertext', 'pending', 'archive']) assert.equal(raw[key], undefined);
+        assert.deepEqual(Object.keys(raw.ratchet).sort(), ['proof', 'v']);
+        assert.equal((await resumed.open(compact)).text, 'two');
+        await assert.rejects(resumed.open({ ...compact, room: room._id }));
+        assert.ok(page.find(row => row._id === one._id).ciphertext, 'missing local copy stays queued');
+        assert.ok(page.find(row => row._id === voiceRow._id).delivered);
+        assert.ok(page.find(row => row._id === photoRow._id).delivered);
+      });
       const receivedStore = new Map();
       const other = await link(alice, receivedStore);
       assert.ok((await other.open(two)).inaccessible);
@@ -393,6 +440,10 @@ export function runChatTests(mongo) {
         assert.equal((await other.open(two)).text, 'two');
         await t.test('photos and voice notes survive reload with fresh local keys', async () => {
           const reopened = await link(alice, receivedStore);
+          const synced = (await request(path, alice)).result;
+          assert.equal((await reopened.open(synced.find(r => r._id === photoRow._id))).image, image);
+          assert.deepEqual((await reopened.open(synced.find(r => r._id === voiceRow._id))).voice, voice);
+          assert.equal((await reopened.open(synced.find(r => r._id === two._id))).text, 'two');
           assert.equal((await reopened.open(photoRow)).image, image);
           assert.deepEqual((await reopened.open(voiceRow)).voice, voice);
           assert.ok(!JSON.stringify(packets).includes('Photo to sync'));
@@ -413,13 +464,44 @@ export function runChatTests(mongo) {
         dest.dispose();
         target.disconnect();
       });
+      await t.test('encrypted offline backup restores delivered messages only for the original account', async () => {
+        const owner = keys.get(alice._id);
+        const backup = await createBackup(owner, resumed);
+        assert.ok(backup.count >= 3);
+        const file = new Blob([backup.data]);
+        assert.ok(!Buffer.from(backup.data).includes('Photo to sync'));
+        await other.forget(photoRow._id);
+        const photo = (await request(path, alice)).result.find(row => row._id === photoRow._id);
+        assert.ok((await other.open(photo)).inaccessible);
+        await assert.rejects(restoreBackup(keys.get(bob._id), other, file));
+        const altered = backup.data.slice();
+        altered[altered.length - 1] ^= 1;
+        await assert.rejects(restoreBackup(owner, other, new Blob([altered])));
+        assert.equal((await restoreBackup(owner, other, file)).count, 1);
+        assert.equal((await other.open(photo)).image, image);
+        assert.equal((await restoreBackup(owner, other, file)).count, 0);
+      });
       const multi = await encryptFor(bob, dm, { text: 'three' });
       assert.equal(multi.ratchet.boxes.length, 2);
       assert.ok((await send(b, 'message:send', multi)).ok);
       const three = (await request(path, alice)).result.at(-1);
-      assert.equal((await other.open(three)).text, 'three');
+      receivedStore.blockWrites = true;
+      assert.ok(await other.receive() > 0);
+      receivedStore.blockWrites = false;
       assert.equal((await resumed.open(three)).text, 'three');
       assert.equal((await request('/me/devices/' + encodeURIComponent(other.device), alice, undefined, 'DELETE')).status, 403);
+      await t.test('offline browser blocks cleanup until its own save, concurrent ACKs are idempotent', async () => {
+        const queue = async () => (await request(path, alice)).result.find(row => row._id === three._id);
+        await Promise.all([resumed.receive(), transports.get(bob).receive()]);
+        assert.ok((await queue()).ciphertext);
+        await other.receive();
+        const row = await queue();
+        assert.equal(row.ciphertext, undefined);
+        assert.equal(row.ratchet.boxes, undefined);
+        assert.equal((await other.open(row)).text, 'three');
+        await resumed.receive();
+        assert.ok((await queue()).delivered);
+      });
       const directory = (await request('/rooms/' + dm._id + '/devices', bob)).result;
       const published = directory.find(d => d.uid === alice._id).devices.find(d => d.curve === other.device);
       await resumed.unlink(other.device);
@@ -437,7 +519,7 @@ export function runChatTests(mongo) {
       const packet = await encryptFor(bob, dm, { voice });
       assert.ok(!JSON.stringify(packet).includes(voice.data));
       assert.ok((await send(b, 'message:send', { ...packet, voice })).error);
-      const inbound = once(a, 'message:new');
+      const inbound = announcement(a, alice);
       assert.ok((await send(b, 'message:send', packet)).ok);
       const [note] = await inbound;
       assert.equal(note.voice, undefined);
@@ -504,6 +586,33 @@ export function runChatTests(mongo) {
       assert.deepEqual(parts(text).filter(p => p.href).map(p => p.href), ['https://example.org/map']);
       assert.equal(parts(text).map(p => p.text).join(''), text);
     });
+    await t.test('large media queues page without losing older messages', async () => {
+      const raw = Buffer.alloc(1200000);
+      raw.write('OggS');
+      const voice = { data: 'data:audio/ogg;base64,' + raw.toString('base64'), seconds: 105 };
+      const ids = [];
+      for (let i = 0; i < 2; i++) {
+        const packet = await encryptFor(bob, dm, { voice });
+        ids.push(packet.messageId);
+        assert.ok((await send(b, 'message:send', packet)).ok);
+      }
+      const sender = transports.get(bob);
+      const found = [];
+      for await (const page of sender.historyRows(() => true)) {
+        assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4000000);
+        found.push(...page.filter(row => ids.includes(row._id)).map(row => row._id));
+      }
+      assert.deepEqual(found.sort(), [...ids].sort());
+      await sender.receive();
+      await transports.get(alice).receive();
+      const page = (await request('/rooms/' + dm._id + '/messages', bob)).result;
+      for (const id of ids) {
+        const row = page.find(m => m._id === id);
+        assert.equal(row.ciphertext, undefined);
+        assert.equal((await sender.open(row)).voice.data.length, voice.data.length);
+      }
+    });
+
     await t.test('new public room members cannot decrypt earlier encrypted messages', async () => {
       const group = (await request('/rooms', alice, { type: 'public', name: 'Book club' })).result;
       const packet = await encryptFor(alice, group, { text: 'Before joining' });
@@ -520,6 +629,22 @@ export function runChatTests(mongo) {
       assert.ok((await send(c, 'message:send', earlyReply)).error);
       assert.ok((await send(a, 'message:send', await encryptFor(alice, joined, { text: 'After joining' }))).ok);
       assert.equal((await readAs(chris, (await request(path, chris)).result.at(-1))).text, 'After joining');
+      // Several pages accumulate while the receiver is offline.
+      for (let i = 0; i < 10; i++) {
+        const pkt = await encryptFor(chris, joined, { text: 'Queued group message ' + i });
+        assert.ok((await send(c, 'message:send', pkt)).ok);
+      }
+      await transports.get(chris).receive();
+      assert.ok((await request(path, alice)).result.at(-1).ciphertext);
+      const reconnected = await link(alice, stores.get(alice));
+      await reconnected.receive();
+      const queued = (await request(path, alice)).result.slice(-10);
+      assert.equal(queued.length, 10);
+      for (const row of queued) {
+        assert.ok(row.delivered);
+        assert.equal(row.ciphertext, undefined);
+        assert.match((await reconnected.open(row)).text, /^Queued group message/);
+      }
       const stale = await encryptFor(alice, joined, { text: 'Stale roster' });
       await request('/rooms/' + group._id + '/leave', chris, undefined, 'DELETE');
       assert.ok((await send(a, 'message:send', stale)).error);

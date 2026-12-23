@@ -1,9 +1,9 @@
 import { clustered, state } from './cloud.js';
 import { createHistoryRelay } from './sync.js';
-import { Room, Message, User, withRefs } from './models.js';
+import { Room, Message, User } from './models.js';
 import { readSession } from './auth.js';
 import { validateEnvelope } from './encryption.js';
-import { validId, presentMessage } from './media.js';
+import { validId } from './media.js';
 
 const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
 const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
@@ -13,11 +13,17 @@ const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
 const online = members => state().distinct('onlineUser', {
   onlineUser: { $in: [...new Set(members.map(String))] }, expiresAt: { $gt: new Date() }
 });
+async function visible(ids) {
+  if (!ids.length) return [];
+  const users = await User.find({ $or: [...new Set(ids)].map(_id => ({ _id })), hideActivity: { $ne: true } }).select('_id');
+  return users.map(u => String(u._id));
+}
+
 export async function syncPresence(io, id) {
   const key = 'room:' + id;
-  if (!clustered) return io.to(key).emit('presence:room', [...new Set(occupants(io, key))]);
+  if (!clustered) return io.to(key).emit('presence:room', await visible(occupants(io, key)));
   const room = await Room.findById(id).select('members');
-  if (room) io.to(key).emit('presence:room', await online(room.members));
+  if (room) io.to(key).emit('presence:room', await visible(await online(room.members)));
 }
 
 export function attachSockets(io) {
@@ -50,8 +56,8 @@ export function attachSockets(io) {
         if ((await online([uid])).length) return;
       }
       const lastSeen = new Date();
-      if (rooms.length) s.to(rooms).emit('presence', { uid, online: false, lastSeen });
-      User.updateOne({ _id: uid }, { $set: { lastSeen } }).catch(() => console.warn('Presence update failed'));
+      const saved = await User.updateOne({ _id: uid, hideActivity: { $ne: true } }, { $set: { lastSeen } });
+      if (saved.matchedCount && rooms.length) s.to(rooms).emit('presence', { uid, online: false, lastSeen });
     }
     s.on('disconnecting', () => {
       clearTimeout(ttl);
@@ -79,8 +85,9 @@ export function attachSockets(io) {
       const list = clustered ? await online(rooms.flatMap(room => room.members))
         : [...new Set(names.flatMap(name => occupants(io, name)))];
       if (!s.connected) return;
-      s.emit('presence:list', list);
-      if (names.length) s.to(names).emit('presence', { uid, online: true });
+      const shared = await visible(list);
+      s.emit('presence:list', shared);
+      if (names.length && shared.includes(uid)) s.to(names).emit('presence', { uid, online: true });
     })().catch(() => s.disconnect(true));
 
     // Share quotas across tabs and reconnects for each signed-in account.
@@ -128,7 +135,10 @@ export function attachSockets(io) {
         }
       }
       if (!has(roomId)) return { error: 'Chat unavailable.' };
-      const m = await Message.create({ _id: messageId, room: roomId, sender: uid, ciphertext, ratchet: payload.ratchet, replyTo: replyTo || undefined });
+      // Freeze the addressed devices. A later link gets history only through
+      // an approved device-to-device transfer.
+      const pending = room.members.flatMap(m => m.devices.map(d => m._id + ':' + d.curve));
+      const m = await Message.create({ pending, _id: messageId, room: roomId, sender: uid, ciphertext, ratchet: payload.ratchet, replyTo: replyTo || undefined });
       const last = { messageId, text: 'Encrypted message', at: m.createdAt, by: uid };
       const members = room.members.map(m => String(m._id));
       const result = await Room.updateOne({ _id: roomId, members: { $all: members, $size: members.length } },
@@ -137,8 +147,9 @@ export function attachSockets(io) {
         await Message.deleteMany({ _id: m.id, room: roomId });
         return { error: 'Chat unavailable.' };
       }
-      const data = await withRefs(Message.findById(m.id), roomId).lean();
-      if (data) io.to('room:' + roomId).emit('message:new', presentMessage(data));
+      // The cross-worker adapter persists broadcasts briefly. Never put a
+      // message envelope there. Each browser pulls its authenticated queue.
+      io.to('room:' + roomId).emit('message:available', { roomId, messageId });
     });
 
     handle('message:delete', async ({ messageId }) => {
@@ -146,7 +157,7 @@ export function attachSockets(io) {
       const roomId = String(m?.room);
       if (!m || String(m.sender) !== uid || !await member(roomId)) return { error: 'Cannot delete this message.' };
       await Message.findOneAndUpdate({ _id: messageId, sender: uid, room: roomId },
-        { $set: { deleted: true, text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
+        { $set: { deleted: true, pending: [], text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
       const last = { messageId, text: 'Message deleted', at: m.createdAt, by: uid };
       const result = await Room.updateOne({ _id: roomId, $or: [
         { 'last.messageId': messageId }, { 'last.by': uid, 'last.at': new Date(m.createdAt).toISOString() }
@@ -155,7 +166,7 @@ export function attachSockets(io) {
     });
 
     handle('typing', async ({ roomId, on }) => {
-      if (typeof on === 'boolean' && await member(roomId)) s.to('room:' + roomId).emit('typing', { roomId, uid, on });
+      if (typeof on === 'boolean' && await member(roomId) && await User.findOne({ _id: uid, hideActivity: { $ne: true } }).select('_id')) s.to('room:' + roomId).emit('typing', { roomId, uid, on });
     });
     handle('read', async ({ roomId }) => {
       if (await member(roomId)) {

@@ -27,6 +27,7 @@ app.set('query parser', 'simple');
 if (hosted) app.set('trust proxy', 1);
 app.use(helmet(), (req, res, next) => {
   res.set('Cache-Control', 'no-store');
+  res.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self), payment=(), usb=(), display-capture=()');
   const origin = req.get('Origin');
   if ((origin && !origins.has(origin)) || (req.method !== 'GET' && req.get('X-Sandesh') !== '1')) {
     return res.status(403).json({ message: 'Request blocked.' });

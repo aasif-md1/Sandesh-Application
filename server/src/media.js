@@ -25,8 +25,9 @@ export async function photo(value, avatar = false) {
 
 export function presentMessage(message) {
   if (!message) return null;
+  delete message.pending;
   if (message.sender) message.sender.avatar = safeImage(message.sender.avatar);
-  if (message.deleted || message.ciphertext || message.archive || message.historyUnavailable) {
+  if (message.deleted || message.delivered || message.ciphertext || message.archive || message.historyUnavailable) {
     delete message.text;
     delete message.image;
   } else {

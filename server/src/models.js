@@ -12,6 +12,7 @@ const MongoUser = model('User', new Schema({
   color: { type: Number, default: 0 },
   userCode: { type: String, unique: true, sparse: true },
   lastSeen: Date,
+  hideActivity: { type: Boolean, default: false },
   publicKey: String,
   deviceVersion: String,
   devices: { type: [Schema.Types.Mixed], default: [] },
@@ -46,10 +47,13 @@ const messageSchema = new Schema({
   ciphertext: String,
   archive: Schema.Types.Mixed,
   ratchet: Schema.Types.Mixed,
+  pending: { type: [String], default: undefined, select: false },
+  delivered: Boolean,
   replyTo: ref('Message'),
   deleted: Boolean,
 }, { timestamps: true });
 messageSchema.index({ room: 1, createdAt: -1, _id: -1 });
+messageSchema.index({ pending: 1, createdAt: 1, _id: 1 }, { partialFilterExpression: { pending: { $exists: true } } });
 const MongoMessage = model('Message', messageSchema);
 
 export const Session = model('Session', new Schema({
@@ -99,7 +103,7 @@ export const withRefs = (query, room) => query
   .populate('sender', 'name username color avatar publicKey')
   .populate({
     path: 'replyTo',
-    match: { room },
+    match: room ? { room } : undefined,
     select: 'deleted sender',
     populate: { path: 'sender', select: 'name' }
   });

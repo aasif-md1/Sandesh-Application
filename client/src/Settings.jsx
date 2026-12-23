@@ -1,4 +1,5 @@
 import { changeDevicePassword } from './vault.js';
+import HistoryStorage from './HistoryStorage.jsx';
 import Wallpapers from './Wallpapers.jsx';
 import { acceptedTypes, preparePhoto } from './photos.js';
 import { useState, useRef, useEffect } from 'react';
@@ -67,7 +68,7 @@ function Devices({ current, unlink, notify, onSync }) {
     api.get('/me/devices').then(r => setDevices(r.data)).catch(e => setError(errMsg(e)));
   }, []);
   const remove = async curve => {
-    if (!window.confirm('Stop sending future messages to this browser? Its existing history stays on that browser.')) return;
+    if (!window.confirm('Unlink this browser? It will miss pending and future deliveries. Its saved history stays on it.')) return;
     try {
       await unlink(curve);
       setDevices(list => list.filter(d => d.curve !== curve));
@@ -89,7 +90,7 @@ function Devices({ current, unlink, notify, onSync }) {
   </section>;
 }
 
-export default function Settings({ device, unlink, onSync, pendingSync, accountOnly, profileOnly, me, setMe, s, set, onClose, onLogout, notify }) {
+export default function Settings({ onLock, historyStorage, device, unlink, onSync, pendingSync, accountOnly, profileOnly, me, setMe, s, set, onClose, onLogout, notify }) {
   const [tab, setTab] = useState(accountOnly ? 'account' : profileOnly ? 'profile' : null);
   const [p, setP] = useState({
     name: me.name,
@@ -189,7 +190,7 @@ export default function Settings({ device, unlink, onSync, pendingSync, accountO
         </section>
         <section className="panel-section">
           <h3>Security</h3>
-          <PanelLink label="Account" icon={Shield} hint="Linked devices, sync and sign out" onClick={() => setTab('account')} />
+          <PanelLink label="Account" icon={Shield} hint="Privacy, lock, backups and linked browsers" onClick={() => setTab('account')} />
         </section>
       </>}
 
@@ -316,8 +317,9 @@ export default function Settings({ device, unlink, onSync, pendingSync, accountO
             />
             <Switch on={s.previews} set={previews => set({ previews })} label="Message previews"
               hint="Show message text and drafts in your chat list" />
-            <Switch on={s.typing} set={typing => set({ typing })} label="Show when I’m typing"
-              hint="Let others see when you’re writing in a chat" />
+            {me.hideActivity ? <small className="tool-note">Typing is hidden by your account privacy setting.</small> :
+              <Switch on={s.typing} set={typing => set({ typing })} label="Show when I’m typing"
+                hint="Let others see when you’re writing in a chat" />}
             <small className="tool-note">Use Ctrl or ⌘ + K to find a chat. Paste a photo into the message field or drop it into the conversation.</small>
             </>
           )}
@@ -352,6 +354,18 @@ export default function Settings({ device, unlink, onSync, pendingSync, accountO
                 </div>
               </div>
               <small className="tool-note">Verified Gmail · Keep your recovery key safe for new browsers and password resets.</small>
+              <Switch on={!!me.hideActivity} label="Hide my activity"
+                hint="Hide online status, last seen and typing across all your browsers"
+                set={async hidden => {
+                  try {
+                    await api.patch('/me/activity', { hidden });
+                    setMe(m => m && ({ ...m, hideActivity: hidden }));
+                  } catch (e) { notify(errMsg(e)); }
+                }} />
+              <Switch on={!!s.autoLock} set={autoLock => set({ autoLock })} label="Auto-lock after 5 minutes"
+                hint="Lock this tab when idle. Unlock with your device password. Unsent drafts will be cleared." />
+              {onLock && <button className="cta slim" onClick={onLock}>Lock this tab now</button>}
+              {historyStorage && <HistoryStorage {...historyStorage} />}
               <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />
               <form className="stack" autoComplete="off" onSubmit={async event => {
                 event.preventDefault();

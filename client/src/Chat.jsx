@@ -55,7 +55,7 @@ const view = (r, me) => {
 const day = (d) => (isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'd MMMM yyyy'));
 const short = (d) => (isToday(d) ? format(d, 'HH:mm') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
 
-export default function Chat({ identity, me, setMe, settings, setSettings, onLogout }) {
+export default function Chat({ identity, me, setMe, settings, setSettings, onLogout, onLock }) {
   const transport = useMemo(() => createTransport(identity, pin, async (url, data, method = data ? 'POST' : 'GET') =>
     (await api.request({ url, data, method })).data), [identity]);
   const controller = useRef();
@@ -199,7 +199,6 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   };
 
   const tombstones = useRef(new Set());
-  const incoming = useRef(Promise.resolve());
   const openMessage = async (row, history = false) => {
     const { ciphertext, ratchet, archive, text, image, ...meta } = row;
     if (row.deleted || tombstones.current.has(row._id)) {
@@ -229,7 +228,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const fetchMsgs = useCallback(async (id, cursor) => {
     try {
       const params = cursor ? { before: cursor.createdAt, beforeId: cursor._id } : {};
-      const { data: rows } = await api.get('/rooms/' + id + '/messages', { params });
+      const { data: rows, headers } = await api.get('/rooms/' + id + '/messages', { params });
       const data = [];
       const discarded = rows.filter(row => row.deleted && ref.current.prefs[id]?.stars?.includes(row._id));
       if (discarded.length) savePrefs(data => discarded.forEach(row => toggleStar(data, id, row._id, true)));
@@ -242,8 +241,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       }
       setMsgs(all => {
         const current = all[id] || [];
-        const tail = cursor ? current : current.filter(m => !data.length || m.createdAt > data.at(-1).createdAt);
-        const merged = [...new Map([...data, ...tail].map(m => [m._id, m])).values()];
+        const merged = [...new Map([...current, ...data].map(m => [m._id, m])).values()]
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id));
         return { ...all, [id]: merged };
       });
       const latest = data.at(-1);
@@ -252,7 +251,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           ? { ...room, last: { ...room.last, text: preview(latest) } } : room));
       }
       setFailed(v => ({ ...v, [id]: false }));
-      setMore(m => ({ ...m, [id]: data.length === 40 }));
+      setMore(m => ({ ...m, [id]: headers['x-sandesh-more'] === '1' || data.length === 40 }));
       if (!cursor && ref.current.active === id && !document.hidden) markRead(id);
     } catch (e) {
       setFailed(v => ({ ...v, [id]: true }));
@@ -289,9 +288,54 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   };
 
   useEffect(() => {
+    let alive = true, busy = false, waiting = false, retry, reconnect, failures = 0;
+    const running = () => alive && socket.connected && socket.auth?.uid === identity.uid;
+    const schedule = (delay = 80) => {
+      if (!running()) return;
+      if (busy) { waiting = true; return; }
+      if (retry && !failures && delay) return;
+      clearTimeout(retry);
+      retry = setTimeout(drain, delay);
+    };
+    async function drain() {
+      retry = undefined;
+      if (!running() || busy) return;
+      busy = true;
+      waiting = false;
+      let failed = false, changed = false, alert = false;
+      try {
+        const skipped = await transport.receive(row => {
+          if (tombstones.current.has(row._id)) return;
+          changed = true;
+          if (row.sender._id !== me._id && (document.hidden || ref.current.active !== row.room)
+            && !ref.current.prefs[row.room]?.muted) alert = true;
+        }, running);
+        if (!running()) return;
+        failed = skipped > 0;
+        if (alert && ref.current.settings.sound) beep();
+        if (alert && ref.current.settings.desktop && 'Notification' in window && Notification.permission === 'granted') {
+          try { new Notification('Sandesh', { body: 'You have a new message.' }); } catch { /* unavailable */ }
+        }
+      } catch { failed = true; }
+      finally {
+        busy = false;
+        if (running()) {
+          if (changed) channel.current?.postMessage('history');
+          // A sibling tab may have committed and acknowledged first.
+          refreshHistory();
+          if (failed && !failures) notify('Some messages are pending. Check browser storage. Sandesh will retry.');
+          failures = failed ? Math.min(failures + 1, 6) : 0;
+          if (waiting) schedule();
+          else if (failed) schedule(2000 * 2 ** failures);
+        }
+      }
+    }
     const visible = () => {
       const id = ref.current.active;
-      if (!document.hidden && id) markRead(id);
+      if (!document.hidden) {
+        schedule();
+        if (id) markRead(id);
+      }
     };
     document.addEventListener('visibilitychange', visible);
     let connectedBefore = false;
@@ -306,7 +350,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           }
         }
         connectedBefore = true;
+        if (!alive) return;
         setConn(true);
+        schedule();
         await loadRooms();
         const id = ref.current.active;
         setMsgs(all => id ? { [id]: all[id] } : {});
@@ -314,10 +360,11 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       },
       connect_error: () => {
         setConn(false);
-        if (!socket.active) setTimeout(() => { if (socket.auth?.uid === me._id) socket.connect(); }, 3000);
+        if (!socket.active) reconnect = setTimeout(() => { if (alive && socket.auth?.uid === me._id) socket.connect(); }, 3000);
       },
       disconnect: () => { setConn(false); setOnline(new Set()); },
       'rooms:refresh': loadRooms,
+      'activity:changed': hidden => setMe(m => m && ({ ...m, hideActivity: hidden })),
       'device:refill': curve => {
         if (curve === transport.device) transport.start().catch(() => notify('Reconnect to refresh encryption keys.'));
       },
@@ -329,7 +376,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         setActive(current => current === id ? null : current);
       },
       'presence:room': ids => setOnline(old => new Set([...old, ...ids])),
-      'presence:list': (l) => setOnline(new Set(l)),
+      'presence:list': l => { setOnline(new Set(l)); schedule(); },
       presence: ({ uid, online: o, lastSeen }) => {
         setOnline((s) => {
           const n = new Set(s);
@@ -345,13 +392,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           );
         }
       },
-      'message:new': row => {
-        incoming.current = incoming.current.then(async () => {
-          const m = await openMessage(row);
-          if (tombstones.current.has(m._id) || socket.auth?.uid !== identity.uid) return;
-          deliver(m);
-        }).catch(() => notify('Message unavailable. Reload this chat.'));
-      },
+      'message:available': () => schedule(),
       'message:deleted': ({ roomId, messageId, last }) => {
         tombstones.current.add(messageId);
         if (ref.current.prefs[roomId]?.stars?.includes(messageId)) savePrefs(data => toggleStar(data, roomId, messageId, true));
@@ -386,35 +427,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       'room:members': ({ roomId, members, admin }) =>
         setRooms(rs => rs.map(r => r._id === roomId ? { ...r, members, admin } : r)),
     };
-    function deliver(m) {
-      const rid = m.room;
-      const mine = m.sender._id === me._id;
-      const seen = ref.current.active === rid && !document.hidden;
-      if (!ref.current.rooms.some((r) => r._id === rid)) loadRooms();
-      setMsgs((x) => ((x[rid] || seen) ? { ...x, [rid]: [...(x[rid] || []).filter((y) => y._id !== m._id), m] } : x));
-      setRooms((rs) => {
-        const i = rs.findIndex((r) => r._id === rid);
-        if (i < 0) return rs;
-        const summary = preview(m);
-        return [
-          {
-            ...rs[i],
-            last: { messageId: m._id, text: summary, at: m.createdAt, by: m.sender._id },
-            unread: mine || seen ? 0 : rs[i].unread + 1,
-          },
-          ...rs.filter((_, j) => j !== i),
-        ];
-      });
-      if (seen && !mine) socket.emit('read', { roomId: rid });
-      if (!mine && !seen && !ref.current.prefs[rid]?.muted) {
-        if (ref.current.settings.sound) beep();
-        if (ref.current.settings.desktop && 'Notification' in window && Notification.permission === 'granted') {
-          try { new Notification('Sandesh', { body: 'You have a new message.' }); } catch { /* unsupported */ }
-        }
-      }
-    }
     Object.entries(on).forEach(([e, f]) => socket.on(e, f));
-    let alive = true;
     transport.start().then(async () => {
       if (!alive) return;
       await savePrefs();
@@ -431,6 +444,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     });
     return () => {
       alive = false;
+      clearTimeout(retry);
+      clearTimeout(reconnect);
       controller.current?.dispose();
       document.removeEventListener('visibilitychange', visible);
       clearTimeout(toastTimer.current);
@@ -546,6 +561,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       {userPanel && (
         <Settings key={modal} profileOnly={modal === 'profile'}
           device={transport.device} unlink={transport.unlink}
+          onLock={onLock}
+          historyStorage={{ identity, transport, refresh: refreshHistory }}
           pendingSync={sync?.state === 'approve'}
           onSync={() => { setModal(null); controller.current.request(); }}
           me={me}

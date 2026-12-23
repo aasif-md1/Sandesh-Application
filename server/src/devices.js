@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { User, Room } from './models.js';
+import { settle, delivery } from './delivery.js';
 import { validId } from './media.js';
 import { authorizeDevice, curveId, verifyDevice } from './encryption.js';
 
@@ -11,7 +12,7 @@ async function change(uid, modify) {
   for (let retry = 0; retry < 5; retry++) {
     const user = await User.findById(uid);
     if (!user) return null;
-    const devices = devicesOf(user);
+    const devices = (user.devices || []).map(d => ({ ...d }));
     const value = modify(devices);
     if (!value) return null;
     const saved = await User.updateOne({ _id: uid, deviceVersion: user.deviceVersion ?? null },
@@ -29,9 +30,26 @@ async function members(req) {
 }
 
 export function attachDevices(api, wrap, limit) {
+  api.post('/me/delivery', wrap(delivery));
+  api.post('/me/delivery/register', limit(30), wrap(async (req, res) => {
+    const { curve, hash, authorization } = req.body ?? {};
+    if (!curveId(curve) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return stopped(res, 'Invalid delivery key.', 400);
+    try {
+      await authorizeDevice(await User.findById(req.uid), req.unlockTag, 'delivery', curve, hash, authorization);
+    } catch { return stopped(res, 'Unlock your account to enable delivery.', 403); }
+    const saved = await change(req.uid, devices => {
+      const d = devices.find(entry => entry.curve === curve);
+      if (!d || (d.deliveryHash && d.deliveryHash !== hash)) return false;
+      d.deliveryHash = hash;
+      return true;
+    });
+    if (!saved) return stopped(res, 'Check your linked browser.');
+    res.json({ ok: true });
+  }));
+
   api.get('/me/devices', wrap(async (req, res) => {
     const user = await User.findById(req.uid);
-    res.json(devicesOf(user).map(d => ({ curve: d.curve, left: d.keys.length - d.cursor })));
+    res.json((user.devices || []).map(d => ({ curve: d.curve, left: d.keys.length - d.cursor, receipts: !!d.deliveryHash })));
   }));
 
   api.post('/me/devices', limit(30), wrap(async (req, res) => {
@@ -46,7 +64,7 @@ export function attachDevices(api, wrap, limit) {
       if (idx >= 0 && devices[idx].proof === proof) return true;
       if (idx < 0 && devices.length >= 5) return false;
       if (idx >= 0 && devices[idx].keys.some(k => keys.includes(k))) return false;
-      devices[idx < 0 ? devices.length : idx] = { curve, keys, proof, cursor: 0 };
+      devices[idx < 0 ? devices.length : idx] = { curve, keys, proof, cursor: 0, deliveryHash: devices[idx]?.deliveryHash };
       return true;
     });
     if (!saved) return stopped(res, 'Device limit reached or keys changed. Check linked devices.');
@@ -67,6 +85,7 @@ export function attachDevices(api, wrap, limit) {
       return true;
     });
     if (!changed) return stopped(res, 'Device unavailable.');
+    await settle([req.uid + ':' + req.params.curve]);
     res.json({ ok: true });
   }));
 

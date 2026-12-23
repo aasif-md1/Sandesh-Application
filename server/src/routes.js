@@ -1,4 +1,5 @@
 import { clustered, rateStore } from './cloud.js';
+import { settle } from './delivery.js';
 import { attachDevices } from './devices.js';
 import { deliverArchive } from './history.js';
 import { enrollment, authorizeDevice } from './encryption.js';
@@ -23,6 +24,7 @@ const limit = (count, opts = {}) => rateLimit({
   message: { message: 'Too many attempts. Please try again later.' }, ...opts
 });
 const myProfile = u => ({
+  hideActivity: !!u.hideActivity,
   _id: u.id, name: u.name, username: u.username, email: u.email, bio: u.bio || '',
   color: u.color ?? 0, avatar: safeImage(u.avatar), userCode: u.userCode, emailVerified: !!(u.emailVerifiedAt || u.googleSubject)
 });
@@ -84,6 +86,19 @@ api.patch('/me', limit(40), profileBody, wrap(async (req, res) => {
 }));
 
 api.use(smallBody);
+api.patch('/me/activity', limit(30), wrap(async (req, res) => {
+  const hidden = req.body?.hidden;
+  if (typeof hidden !== 'boolean') return bad(res, 'Choose your activity preference.');
+  await User.updateOne({ _id: req.uid }, { $set: { hideActivity: hidden }, ...(hidden && { $unset: { lastSeen: 1 } }) });
+  const targets = (await Room.find({ members: req.uid }).select('_id')).map(r => 'room:' + r.id);
+  const io = req.app.get('io');
+  if (targets.length && hidden) io.to(targets).emit('presence', { uid: req.uid, online: false });
+  if (targets.length && !hidden) {
+    await Promise.all(targets.map(target => syncPresence(io, target.slice(5))));
+  }
+  io.to('user:' + req.uid).emit('activity:changed', hidden);
+  res.json({ hidden });
+}));
 attachDevices(api, wrap, limit);
 api.post('/me/browser', limit(15), wrap(async (req, res) => {
   const { browser, loginHash, wrappedRecovery, authorization } = req.body || {};
@@ -250,6 +265,8 @@ api.delete('/rooms/:id/leave', wrap(async (req, res) => {
     const removed = await Room.deleteOne({ _id: room._id, members: { $size: 0 } });
     if (removed.deletedCount) await Message.deleteMany({ room: room._id });
   } else {
+    const leaving = await User.findById(req.uid).select('devices');
+    await settle(leaving.devices.map(d => req.uid + ':' + d.curve), { room: room.id });
     if (room.type === 'private') {
       io.to('user:' + room.admin).emit('room:invite', { roomId: room.id, code: room.code });
     }
@@ -277,8 +294,15 @@ api.get('/rooms/:id/messages', wrap(async (req, res) => {
     else filter.createdAt = { $lt: date };
   }
   const page = Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(40);
-  const rows = (await withRefs(page, room).lean()).reverse();
+  const rows = await withRefs(page, room).lean();
   const output = [];
-  for (const row of rows) output.push(presentMessage(await deliverArchive(row, req.uid)));
-  res.json(output);
+  let bytes = 0;
+  for (const row of rows) {
+    const item = presentMessage(await deliverArchive(row, req.uid));
+    bytes += Buffer.byteLength(JSON.stringify(item));
+    if (output.length && bytes > 3900000) break;
+    output.push(item);
+  }
+  res.set('X-Sandesh-More', rows.length === 40 || output.length < rows.length ? '1' : '0');
+  res.json(output.reverse());
 }));

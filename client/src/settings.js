@@ -10,6 +10,7 @@ const DEF = {
   sound: true,
   previews: true,
   typing: true,
+  autoLock: false,
   desktop: false,
 };
 

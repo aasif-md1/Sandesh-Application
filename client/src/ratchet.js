@@ -48,7 +48,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
   const snippet = id => scope + ':snippet:' + id;
   const history = id => scope + ':message:' + id;
   const lock = run => store.lock(scope, run);
-  let device, needsHistory = false;
+  let device, deliveryToken, needsHistory = false;
 
   // The ratchet and readable local history have independent, device-only keys.
   // Every tab reads the latest committed state inside the same exclusive lock.
@@ -58,11 +58,15 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return { record, state: await unpack(record.key, scope, record.blob) };
   }
 
-  async function save({ record, state }, id, proof, content, roomId) {
+  const contextOf = (room, from, reply) => JSON.stringify([room, from, reply ?? null]);
+
+  async function save({ record, state }, id, proof, content, roomId, from, reply) {
     const blob = await pack(record.key, scope, state);
     const entries = [[scope, { ...record, blob }]];
     if (id) {
-      entries.push([history(id), await pack(record.historyKey, [history(id), proof], content)]);
+      entries.push([history(id), await pack(record.historyKey, [history(id), proof], {
+        ...content, binding: contextOf(roomId, from, reply)
+      })]);
       entries.push([snippet(id), await pack(record.historyKey, [snippet(id), roomId], preview(content).slice(0, 120))]);
     }
     await store.setMany(entries);
@@ -78,6 +82,13 @@ export function createTransport(identity, pin, request, store = browserStore) {
   async function unlink(curve) {
     const authorization = await authorize('unlink', curve);
     await request('/me/devices/' + encodeURIComponent(curve), { authorization }, 'DELETE');
+  }
+
+  async function registerDelivery() {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(deliveryToken));
+    const hash = hex(new Uint8Array(digest));
+    const authorization = await authorize('delivery', device, hash);
+    await request('/me/delivery/register', { curve: device, hash, authorization });
   }
 
   async function start() {
@@ -99,7 +110,15 @@ export function createTransport(identity, pin, request, store = browserStore) {
       device = state.curve;
       const current = registered.find(d => d.curve === device);
       if (!current && state.enrolled) throw new Error('This browser was unlinked. Use a linked browser.');
-      if (!state.pending && current?.left > 8) return;
+      if (!state.deliveryToken) {
+        state.deliveryToken = hex(random(32));
+        await save(local);
+      }
+      deliveryToken = state.deliveryToken;
+      if (!state.pending && current?.left > 8) {
+        if (!current.receipts) await registerDelivery();
+        return;
+      }
       if (!state.pending) {
         const account = Account.fromPickle(state.account);
         try {
@@ -119,6 +138,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       state.enrolled = true;
       delete state.pending;
       await save(local);
+      if (!current?.receipts) await registerDelivery();
     });
   }
 
@@ -186,7 +206,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       } finally { raw.fill(0); account.free(); }
       const proof = await signature(identity.key, signed(context, boxes, ciphertext));
       // Commit the advanced chains before any packet can go on the wire.
-      await save(local, messageId, proof, content, roomId);
+      await save(local, messageId, proof, content, roomId, uid, replyTo);
       return { roomId, messageId, replyTo, ciphertext, ratchet: { v: 2, device: state.curve, boxes, proof } };
     });
   }
@@ -197,15 +217,27 @@ export function createTransport(identity, pin, request, store = browserStore) {
       if (v !== 2) throw new Error('Unsupported format.');
       const context = [row.sender._id, row.room, row._id, row.replyTo?._id ?? null, sender];
       const key = await trustedKey(identity, row.sender, pin);
-      await checkProof(key, signed(context, boxes, row.ciphertext), proof);
+      if (!row.delivered) await checkProof(key, signed(context, boxes, row.ciphertext), proof);
       const cached = await store.get(history(row._id));
       if (cached) {
         const { historyKey } = await store.get(scope);
-        return unpack(historyKey, [history(row._id), proof], cached);
+        const { binding, ...content } = await unpack(historyKey, [history(row._id), proof], cached);
+        // After delivery the authenticated local copy is authoritative. Never
+        // display a cached message under a different room, sender or reply.
+        if ((row.delivered || binding) && binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) {
+          throw new Error('Local message context changed.');
+        }
+        if (!binding) {
+          // Upgrade a previous browser version's copy only after verifying
+          // the original signed envelope and decrypting its local record.
+          const bound = { ...content, binding: contextOf(row.room, row.sender._id, row.replyTo?._id) };
+          await store.setMany([[history(row._id), await pack(historyKey, [history(row._id), proof], bound)]]);
+        }
+        return content;
       }
       const local = await load();
       const { state } = local;
-      const box = boxes.find(b => b.to === state.curve);
+      const box = boxes?.find(b => b.to === state.curve);
       if (!box) return { inaccessible: true, text: 'Sync history from a linked device in Settings → Account', image: null };
       let account, inbound, session, plaintext;
       try {
@@ -233,36 +265,71 @@ export function createTransport(identity, pin, request, store = browserStore) {
         validateContent(content.text, content.image, content.voice);
         state.sessions[box.session] = session.pickle();
         state.preferred[row.room + ':' + sender] = box.session;
-        await save(local, row._id, proof, content, row.room);
+        await save(local, row._id, proof, content, row.room, row.sender._id, row.replyTo?._id);
         return { text: content.text, image: content.image, ...(content.voice ? { voice: content.voice } : {}) };
       } finally { session?.free(); inbound?.free(); account?.free(); }
     });
   }
 
+  // Receipts are independent of read indicators. No ACK for a failed
+  // decrypt, missing keys, a failed IndexedDB commit, or an absent copy.
+  async function receive(onSaved = () => {}, running = () => true) {
+    const credentials = { curve: device, token: deliveryToken };
+    let after, skipped = 0;
+    do {
+      const page = await request('/me/delivery', { ...credentials, pull: true, after });
+      const saved = [];
+      for (const row of page.rows) {
+        if (!running()) return skipped;
+        try {
+          const content = await open(row);
+          if (content.inaccessible) { skipped++; continue; }
+          // Re-open the committed record before relinquishing the server copy.
+          const { historyKey } = await store.get(scope);
+          const blob = await store.get(history(row._id));
+          const disk = await unpack(historyKey, [history(row._id), row.ratchet.proof], blob);
+          if (disk.binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) { skipped++; continue; }
+          saved.push(row._id);
+          onSaved(row, content);
+        } catch { skipped++; }
+      }
+      if (saved.length && running()) await request('/me/delivery', { ...credentials, saved });
+      after = page.next;
+    } while (after && running());
+    return skipped;
+  }
+
   // Walk the account's visible history. Messages already addressed to the
   // receiver must go through its own ratchet when opened.
-  async function* historyPages(target, running) {
+  async function* historyRows(running) {
     for (const room of await request('/rooms')) {
       let cursor = '';
       while (running()) {
         const page = await request('/rooms/' + room._id + '/messages' + cursor);
-        let items = [], skipped = 0;
-        for (const row of page) {
-          if (!running()) return;
-          const r = row.ratchet;
-          if (row.deleted || r?.v !== 2 || r.device === target || r.boxes.some(b => b.to === target)) continue;
-          let content;
-          try { content = await open(row); } catch { skipped++; continue; }
-          if (content.inaccessible) { skipped++; continue; }
-          const item = { id: row._id, room: room._id, proof: r.proof, content };
-          if (content.image || content.voice) yield { items: [item], skipped: 0 };
-          else items.push(item);
-        }
-        if (items.length || skipped) yield { items, skipped };
-        if (page.length < 40) break;
+        if (!page.length) break;
+        yield page;
         cursor = '?before=' + encodeURIComponent(page[0].createdAt) + '&beforeId=' + page[0]._id;
       }
       if (!running()) return;
+    }
+  }
+
+  async function* historyPages(target, running) {
+    for await (const page of historyRows(running)) {
+      const items = [];
+      let skipped = 0;
+      for (const row of page) {
+        if (!running()) return;
+        const r = row.ratchet;
+        if (row.deleted || r?.v !== 2 || r.device === target || r.boxes?.some(b => b.to === target)) continue;
+        let content;
+        try { content = await open(row); } catch { skipped++; continue; }
+        if (content.inaccessible) { skipped++; continue; }
+        const item = { id: row._id, room: row.room, from: row.sender._id, reply: row.replyTo?._id, proof: r.proof, content };
+        if (content.image || content.voice) yield { items: [item], skipped: 0 };
+        else items.push(item);
+      }
+      if (items.length || skipped) yield { items, skipped };
     }
   }
 
@@ -272,7 +339,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       const { historyKey } = await store.get(scope);
       const entries = [];
       const seen = new Set();
-      for (const { id, room, proof, content } of items) {
+      for (const { id, room, from, reply, proof, content } of items) {
         if (typeof id !== 'string' || typeof room !== 'string' || !/^[a-f0-9]{24}$/.test(id) ||
             !/^[a-f0-9]{24}$/.test(room) || typeof proof !== 'string' || proof.length > 1024 ||
             !proof || seen.has(id)) throw new Error('Invalid history item.');
@@ -280,9 +347,11 @@ export function createTransport(identity, pin, request, store = browserStore) {
         const { text, image, voice } = content;
         validateContent(text, image, voice);
         if (await store.get(history(id))) continue;
-        // As with a normal receive, open() still requires the matching
-        // signed envelope. Never import another device's session state.
-        entries.push([history(id), await pack(historyKey, [history(id), proof], { text, image, ...(voice ? { voice } : {}) })]);
+        // The approved transfer authenticates the source's previously
+        // verified context. Never transfer another browser's ratchet state.
+        entries.push([history(id), await pack(historyKey, [history(id), proof], {
+          text, image, ...(voice ? { voice } : {}), ...(from ? { binding: contextOf(room, from, reply) } : {})
+        })]);
         entries.push([snippet(id), await pack(historyKey, [snippet(id), room], preview(content).slice(0, 120))]);
       }
       if (entries.length) await store.setMany(entries);
@@ -345,6 +414,6 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id))]));
   }
 
-  return { start, seal, open, unlink, organizer, previews, forget, wallpaper, historyPages, importHistory, authorize,
+  return { start, seal, open, receive, unlink, organizer, previews, forget, wallpaper, historyRows, historyPages, importHistory, authorize,
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

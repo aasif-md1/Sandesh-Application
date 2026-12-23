@@ -13,7 +13,7 @@ const folder = join(dirname(file), 'backups');
 const ejson = mongoose.mongo.BSON.EJSON;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const byId = rows => rows.map(m => String(m._id)).sort().join(',');
-const legacy = row => !row.deleted && !row.archive && !row.ciphertext;
+const legacy = row => !row.deleted && !row.delivered && !row.archive && !row.ciphertext;
 const payload = row => Buffer.from(JSON.stringify({ text: row.text ?? '', image: row.image ?? null }));
 
 async function migrate() {
@@ -72,7 +72,7 @@ async function migrate() {
       delete m.image;
     } else {
       const match = { _id: m._id, room: m.room, sender: m.sender, deleted: { $ne: true },
-        text: m.text ?? null, image: m.image ?? null, ciphertext: null, archive: null };
+        delivered: { $ne: true }, text: m.text ?? null, image: m.image ?? null, ciphertext: null, archive: null };
       const result = await db.collection('messages').updateOne(match,
         { $set: { archive }, $unset: { text: '', image: '' } });
       if (result.matchedCount !== 1) throw new Error('Message changed during migration');
