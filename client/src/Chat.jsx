@@ -1,7 +1,17 @@
+import Wallpapers from './Wallpapers.jsx';
+import { wallStyle } from './wallpaper.js';
+import { SidePanel, WallpaperLink } from './SidePanel.jsx';
+import { historySync } from './sync.js';
+import HistoryDialog from './HistoryDialog.jsx';
+import { createTransport } from './ratchet.js';
+import { openArchive, unseal } from './crypto.js';
+import { pin } from './vault.js';
+import { SafetyNumbers } from './Encryption.jsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, Mic, ArrowDown, Check, Sun, Moon,
   MessagesSquare,
-  Settings2,
+  Settings as SettingsIcon,
   SquarePen,
   Search,
   SendHorizontal,
@@ -9,8 +19,8 @@ import {
   ArrowLeft,
   Info,
   CornerUpLeft,
-  Trash2,
   X,
+  Trash2,
   Hash,
   Lock,
   Copy,
@@ -18,14 +28,17 @@ import {
   ChevronUp,
   WifiOff,
   Image as ImageIcon,
-  Camera,
-  Check,
-  Download,
-  Share2
+  ChevronDown,
+  Loader2
 } from 'lucide-react';
 import { format, isToday, isYesterday, isSameDay, formatDistanceToNowStrict } from 'date-fns';
 import { api, socket, errMsg } from './api.js';
-import { Avatar, Modal, Logo, beep, hashColor, ImageLightbox } from './ui.jsx';
+import { Avatar, Logo, beep, hashColor, ImageLightbox, copyText } from './ui.jsx';
+import { VoicePlayer, VoiceRecorder } from './Voice.jsx';
+import { ChatOptions, MessageOptions, ForwardPicker, Library, RichText } from './ChatTools.jsx';
+import { firstUnread, preview, selectChats, updateFlags, toggleStar } from './inbox.js';
+import { Postcard } from './Landscape.jsx';
+import { acceptedTypes, preparePhoto } from './photos.js';
 import Settings from './Settings.jsx';
 import NewChat from './NewChat.jsx';
 
@@ -42,54 +55,280 @@ const view = (r, me) => {
 const day = (d) => (isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'd MMMM yyyy'));
 const short = (d) => (isToday(d) ? format(d, 'HH:mm') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
 
-export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
+export default function Chat({ identity, me, setMe, settings, setSettings, onLogout }) {
+  const transport = useMemo(() => createTransport(identity, pin, async (url, data, method = data ? 'POST' : 'GET') =>
+    (await api.request({ url, data, method })).data), [identity]);
+  const controller = useRef();
+  const [sync, setSync] = useState(null);
+  const [deviceError, setDeviceError] = useState('');
   const [rooms, setRooms] = useState([]);
   const [active, setActive] = useState(null);
   const [msgs, setMsgs] = useState({});
   const [more, setMore] = useState({});
   const [typing, setTyping] = useState({});
   const [online, setOnline] = useState(new Set());
+  const [wall, setWall] = useState(null);
+  const [prefs, setPrefs] = useState({});
+  const [archived, setArchived] = useState(false);
+  const [options, setOptions] = useState(null);
+  const [forward, setForward] = useState(null);
+  const [started, setStarted] = useState(false);
+  const search = useRef();
+  const channel = useRef();
+  const [openingUnread, setOpeningUnread] = useState(0);
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
   const [modal, setModal] = useState(null);
   const [reply, setReply] = useState(null);
-  const [conn, setConn] = useState(true);
+  const [conn, setConn] = useState(false);
+  const [drafts, setDrafts] = useState({});
+  const [sending, setSending] = useState({});
+  const [failed, setFailed] = useState({});
+  const [loading, setLoading] = useState(true);
+  const toastTimer = useRef();
+  const pending = useRef(new Set());
   const [toast, setToast] = useState('');
   const [lightbox, setLightbox] = useState(null);
 
   const ref = useRef({});
-  ref.current = { active, rooms, settings };
+  ref.current = { active, rooms, settings, prefs, modal, options, lightbox, forward };
 
   const notify = (m) => {
     setToast(m);
-    setTimeout(() => setToast(''), 3500);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3500);
   };
 
-  const loadRooms = useCallback(
-    () => api.get('/rooms').then((r) => setRooms(r.data)).catch((e) => notify(errMsg(e))),
-    []
-  );
-
-  const fetchMsgs = useCallback(async (id, before) => {
+  const savePrefs = async change => {
     try {
-      const { data } = await api.get(`/rooms/${id}/messages`, { params: { before } });
-      setMsgs((m) => ({ ...m, [id]: before ? [...data, ...(m[id] || [])] : data }));
-      setMore((m) => ({ ...m, [id]: data.length === 40 }));
+      const data = await transport.organizer(change);
+      setPrefs(data);
+      ref.current.prefs = data;
+      if (change) channel.current?.postMessage('refresh');
+    } catch { notify('Could not open chat preferences. Check storage on this browser.'); }
+  };
+  const refreshHistory = () => {
+    const id = ref.current.active;
+    setMsgs(all => id ? { [id]: all[id] } : {});
+    loadRooms();
+    if (id) fetchMsgs(id);
+  };
+  const readWall = async id => {
+    try {
+      const value = await transport.wallpaper(id);
+      if (ref.current.active === id) setWall({ id, value });
+    } catch { notify('Could not load the wallpaper on this device.'); }
+  };
+  const saveWall = async value => {
+    const id = active;
+    setModal(null);
+    try {
+      await transport.wallpaper(id, value);
+      if (ref.current.active === id) setWall({ id, value });
+      channel.current?.postMessage({ wall: id });
+    } catch { notify('Could not save the wallpaper. Check available storage.'); }
+  };
+  useEffect(() => {
+    if (active) readWall(active);
+    else setWall(null);
+  }, [active]);
+  const chatWall = wall?.id === active ? wall.value : null;
+
+  const setFlag = (id, patch) => savePrefs(data => updateFlags(data, id, patch));
+  const switchList = mode => {
+    setModal(null);
+    setArchived(mode);
+    setQ('');
+    setFilter('all');
+    setActive(null);
+    setReply(null);
+  };
+  useEffect(() => {
+    if ('BroadcastChannel' in window) {
+      channel.current = new BroadcastChannel('sandesh-inbox-' + me._id);
+      channel.current.onmessage = event => {
+        if (event.data === 'history') return refreshHistory();
+        if (event.data?.wall) {
+          if (event.data.wall === ref.current.active) readWall(event.data.wall);
+          return;
+        }
+        savePrefs();
+      };
+    }
+    const shortcuts = e => {
+      const current = ref.current;
+      if (current.modal || current.options || current.forward || current.lightbox || document.querySelector('[role="dialog"]')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (matchMedia('(max-width:760px)').matches) setActive(null);
+        requestAnimationFrame(() => { search.current?.focus(); search.current?.select(); });
+      }
+      if (e.key === 'Escape' && e.target === search.current) {
+        setQ('');
+        search.current.blur();
+      }
+    };
+    window.addEventListener('keydown', shortcuts);
+    return () => {
+      channel.current?.close();
+      channel.current = null;
+      window.removeEventListener('keydown', shortcuts);
+    };
+  }, []);
+  const loadRooms = useCallback(async () => {
+    try {
+      const result = await api.get('/rooms');
+      const data = ref.current.settings.previews ? await transport.previews(result.data).catch(() => result.data) : result.data;
+      setRooms(old => {
+        const previous = new Map(old.map(r => [r._id, r]));
+        return data.map(r => {
+          const last = previous.get(r._id)?.last;
+          return r.last?.messageId && last?.messageId === r.last.messageId && r.last.text === 'Encrypted message'
+            ? { ...r, last } : r;
+        });
+      });
+      setActive(id => data.some(r => r._id === id) ? id : null);
+    } catch (e) { notify(errMsg(e)); }
+    finally { setLoading(false); }
+  }, []);
+
+  const markRead = id => {
+    if (ref.current.prefs[id]?.unread) setFlag(id, { unread: false });
+    setRooms(rs => rs.map(r => r._id === id ? { ...r, unread: 0 } : r));
+    if (socket.connected) socket.emit('read', { roomId: id });
+  };
+
+  const tombstones = useRef(new Set());
+  const incoming = useRef(Promise.resolve());
+  const openMessage = async (row, history = false) => {
+    const { ciphertext, ratchet, archive, text, image, ...meta } = row;
+    if (row.deleted || tombstones.current.has(row._id)) {
+      await transport.forget(row._id).catch(() => {});
+      return { ...meta, deleted: true, replyTo: null };
+    }
+    if (!ciphertext && row.legacy && history) return { ...meta, text, image };
+    try {
+      if (!ratchet && !history) throw new Error('Unencrypted delivery.');
+      if (row.historyUnavailable) return { ...meta, inaccessible: true, text: 'Archive unavailable for this account' };
+      if (archive) return { ...meta, ...await openArchive(identity, row), archived: true };
+      const content = ratchet ? await transport.open(row) : await unseal(identity, row, pin);
+      if (content.image) {
+        const binary = atob(content.image.slice(23));
+        const blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type: 'image/jpeg' });
+        const bitmap = await createImageBitmap(blob);
+        const oversized = bitmap.width > 1920 || bitmap.height > 1920;
+        bitmap.close();
+        if (oversized) throw new Error('Photo too large');
+      }
+      return { ...meta, ...content, legacy: false, archived: !ratchet };
+    } catch {
+      return { ...meta, replyTo: null, inaccessible: true, text: 'Cannot verify this message. Check safety numbers.' };
+    }
+  };
+
+  const fetchMsgs = useCallback(async (id, cursor) => {
+    try {
+      const params = cursor ? { before: cursor.createdAt, beforeId: cursor._id } : {};
+      const { data: rows } = await api.get('/rooms/' + id + '/messages', { params });
+      const data = [];
+      const discarded = rows.filter(row => row.deleted && ref.current.prefs[id]?.stars?.includes(row._id));
+      if (discarded.length) savePrefs(data => discarded.forEach(row => toggleStar(data, id, row._id, true)));
+      // Bound concurrent crypto and photo work for long conversations.
+      for (let i = 0; i < rows.length; i += 4) {
+        data.push(...await Promise.all(rows.slice(i, i + 4).map(row => openMessage(row, true))));
+      }
+      for (const item of data) {
+        if (tombstones.current.has(item._id)) Object.assign(item, { deleted: true, text: '', image: null, voice: null, replyTo: null });
+      }
+      setMsgs(all => {
+        const current = all[id] || [];
+        const tail = cursor ? current : current.filter(m => !data.length || m.createdAt > data.at(-1).createdAt);
+        const merged = [...new Map([...data, ...tail].map(m => [m._id, m])).values()];
+        return { ...all, [id]: merged };
+      });
+      const latest = data.at(-1);
+      if (!cursor && latest && !latest.deleted && !latest.inaccessible) {
+        setRooms(list => list.map(room => room._id === id && room.last?.messageId === latest._id
+          ? { ...room, last: { ...room.last, text: preview(latest) } } : room));
+      }
+      setFailed(v => ({ ...v, [id]: false }));
+      setMore(m => ({ ...m, [id]: data.length === 40 }));
+      if (!cursor && ref.current.active === id && !document.hidden) markRead(id);
     } catch (e) {
+      setFailed(v => ({ ...v, [id]: true }));
       notify(errMsg(e));
     }
   }, []);
 
-  useEffect(() => {
-    loadRooms();
-    socket.connect();
-    const on = {
-      connect: () => {
-        setConn(true);
+  const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
+  const sendDraft = async id => {
+    if (!socket.connected) return notify('Waiting for a connection. Your draft is saved in this tab.');
+    if (pending.current.has(id)) return;
+    const draft = drafts[id];
+    const text = draft?.text?.trim() || '';
+    if (!text && !draft?.image && !draft?.voice) return;
+    pending.current.add(id);
+    setSending(v => ({ ...v, [id]: true }));
+    try {
+      const room = ref.current.rooms.find(r => r._id === id);
+      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: reply?._id });
+      if (!socket.connected || socket.auth?.uid !== identity.uid) return notify('Connection changed. Your draft was kept.');
+      const response = await socket.timeout(20000).emitWithAck('message:send', packet);
+      if (!response?.ok) {
         loadRooms();
-        if (ref.current.active) fetchMsgs(ref.current.active);
+        return notify(response?.error || 'Message could not be sent.');
+      }
+      setDrafts(all => all[id] === draft ? { ...all, [id]: {} } : all);
+      if (ref.current.active === id) setReply(null);
+    } catch (e) {
+      notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
+    } finally {
+      pending.current.delete(id);
+      setSending(v => ({ ...v, [id]: false }));
+    }
+  };
+
+  useEffect(() => {
+    const visible = () => {
+      const id = ref.current.active;
+      if (!document.hidden && id) markRead(id);
+    };
+    document.addEventListener('visibilitychange', visible);
+    let connectedBefore = false;
+    const on = {
+      connect: async () => {
+        if (connectedBefore) {
+          try { await transport.start(); }
+          catch {
+            socket.disconnect();
+            setDeviceError('Could not refresh browser keys. Check your linked browsers and retry.');
+            return;
+          }
+        }
+        connectedBefore = true;
+        setConn(true);
+        await loadRooms();
+        const id = ref.current.active;
+        setMsgs(all => id ? { [id]: all[id] } : {});
+        if (id) fetchMsgs(id);
       },
-      disconnect: () => setConn(false),
+      connect_error: () => {
+        setConn(false);
+        if (!socket.active) setTimeout(() => { if (socket.auth?.uid === me._id) socket.connect(); }, 3000);
+      },
+      disconnect: () => { setConn(false); setOnline(new Set()); },
+      'rooms:refresh': loadRooms,
+      'device:refill': curve => {
+        if (curve === transport.device) transport.start().catch(() => notify('Reconnect to refresh encryption keys.'));
+      },
+      'room:read': id => setRooms(rs => rs.map(r => r._id === id ? { ...r, unread: 0 } : r)),
+      'room:left': id => {
+        setRooms(rs => rs.filter(r => r._id !== id));
+        setMsgs(all => ({ ...all, [id]: undefined }));
+        setDrafts(all => ({ ...all, [id]: undefined }));
+        setActive(current => current === id ? null : current);
+      },
+      'presence:room': ids => setOnline(old => new Set([...old, ...ids])),
       'presence:list': (l) => setOnline(new Set(l)),
       presence: ({ uid, online: o, lastSeen }) => {
         setOnline((s) => {
@@ -106,82 +345,113 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
           );
         }
       },
-      'message:new': (m) => {
-        const rid = m.room;
-        const mine = m.sender._id === me._id;
-        const seen = ref.current.active === rid && !document.hidden;
-        if (!ref.current.rooms.some((r) => r._id === rid)) loadRooms();
-        setMsgs((x) => (x[rid] ? { ...x, [rid]: [...x[rid].filter((y) => y._id !== m._id), m] } : x));
-        setRooms((rs) => {
-          const i = rs.findIndex((r) => r._id === rid);
-          if (i < 0) return rs;
-          const preview = m.text || (m.image ? '📷 Photo' : 'Message');
-          return [
-            {
-              ...rs[i],
-              last: { text: preview, at: m.createdAt, by: m.sender._id },
-              unread: mine || seen ? 0 : rs[i].unread + 1,
-            },
-            ...rs.filter((_, j) => j !== i),
-          ];
-        });
-        if (seen && !mine) socket.emit('read', { roomId: rid });
-        if (!mine && !seen) {
-          if (ref.current.settings.sound) beep();
-          if (ref.current.settings.desktop && 'Notification' in window && Notification.permission === 'granted') {
-            new Notification(m.sender.name, { body: m.text || 'Sent a photo' });
-          }
-        }
+      'message:new': row => {
+        incoming.current = incoming.current.then(async () => {
+          const m = await openMessage(row);
+          if (tombstones.current.has(m._id) || socket.auth?.uid !== identity.uid) return;
+          deliver(m);
+        }).catch(() => notify('Message unavailable. Reload this chat.'));
       },
-      'message:deleted': ({ roomId, messageId }) =>
-        setMsgs((x) =>
-          x[roomId]
-            ? {
-                ...x,
-                [roomId]: x[roomId].map((m) =>
-                  m._id === messageId ? { ...m, deleted: true, text: '', image: null } : m
-                ),
-              }
-            : x
-        ),
+      'message:deleted': ({ roomId, messageId, last }) => {
+        tombstones.current.add(messageId);
+        if (ref.current.prefs[roomId]?.stars?.includes(messageId)) savePrefs(data => toggleStar(data, roomId, messageId, true));
+        setForward(m => m?._id === messageId ? null : m);
+        transport.forget(messageId).catch(() => notify('Could not remove the encrypted copy on this device.'));
+        setReply(m => m?._id === messageId ? null : m);
+        setLightbox(null);
+        setMsgs(all => !all[roomId] ? all : {
+          ...all, [roomId]: all[roomId].map(m => {
+            if (m._id === messageId) return { ...m, deleted: true, text: '', image: null, voice: null, replyTo: null };
+            if (m.replyTo?._id === messageId) return { ...m, replyTo: { _id: messageId, deleted: true } };
+            return m;
+          })
+        });
+        if (last) setRooms(rs => rs.map(r => r._id === roomId ? { ...r, last } : r));
+        loadRooms();
+      },
       typing: ({ roomId, uid, on: o }) => {
-        setTyping((t) => {
-          const r = { ...(t[roomId] || {}) };
-          o ? (r[uid] = Date.now() + 3500) : delete r[uid];
-          return { ...t, [roomId]: r };
+        setTyping(t => {
+          const byUser = { ...t[roomId] };
+          if (o) byUser[uid] = Date.now() + 3500;
+          else delete byUser[uid];
+          return { ...t, [roomId]: byUser };
         });
-        if (o) {
-          setTimeout(
-            () =>
-              setTyping((t) => {
-                const r = { ...(t[roomId] || {}) };
-                if (r[uid] && r[uid] <= Date.now()) delete r[uid];
-                return { ...t, [roomId]: r };
-              }),
-            3600
-          );
-        }
+        if (o) setTimeout(() => setTyping(t => {
+          const byUser = { ...t[roomId] };
+          if (byUser[uid] <= Date.now()) delete byUser[uid];
+          return { ...t, [roomId]: byUser };
+        }), 3600);
       },
-      'room:members': ({ roomId, members }) =>
-        setRooms((rs) => rs.map((r) => (r._id === roomId ? { ...r, members } : r))),
+      'room:invite': ({ roomId, code }) => setRooms(rs => rs.map(r => r._id === roomId ? { ...r, code } : r)),
+      'room:members': ({ roomId, members, admin }) =>
+        setRooms(rs => rs.map(r => r._id === roomId ? { ...r, members, admin } : r)),
     };
+    function deliver(m) {
+      const rid = m.room;
+      const mine = m.sender._id === me._id;
+      const seen = ref.current.active === rid && !document.hidden;
+      if (!ref.current.rooms.some((r) => r._id === rid)) loadRooms();
+      setMsgs((x) => ((x[rid] || seen) ? { ...x, [rid]: [...(x[rid] || []).filter((y) => y._id !== m._id), m] } : x));
+      setRooms((rs) => {
+        const i = rs.findIndex((r) => r._id === rid);
+        if (i < 0) return rs;
+        const summary = preview(m);
+        return [
+          {
+            ...rs[i],
+            last: { messageId: m._id, text: summary, at: m.createdAt, by: m.sender._id },
+            unread: mine || seen ? 0 : rs[i].unread + 1,
+          },
+          ...rs.filter((_, j) => j !== i),
+        ];
+      });
+      if (seen && !mine) socket.emit('read', { roomId: rid });
+      if (!mine && !seen && !ref.current.prefs[rid]?.muted) {
+        if (ref.current.settings.sound) beep();
+        if (ref.current.settings.desktop && 'Notification' in window && Notification.permission === 'granted') {
+          try { new Notification('Sandesh', { body: 'You have a new message.' }); } catch { /* unsupported */ }
+        }
+      }
+    }
     Object.entries(on).forEach(([e, f]) => socket.on(e, f));
+    let alive = true;
+    transport.start().then(async () => {
+      if (!alive) return;
+      await savePrefs();
+      if (!alive) return;
+      controller.current = historySync(identity, transport, socket, setSync, () => {
+        refreshHistory();
+        channel.current?.postMessage('history');
+      });
+      setStarted(true);
+      socket.connect();
+    }).catch(e => {
+      if (alive) setDeviceError(e.isAxiosError ? errMsg(e) : e.message.startsWith('This browser') ? e.message
+        : 'Cannot open encryption on this browser. Check site storage, Web Locks and WebAssembly support.');
+    });
     return () => {
+      alive = false;
+      controller.current?.dispose();
+      document.removeEventListener('visibilitychange', visible);
+      clearTimeout(toastTimer.current);
       Object.entries(on).forEach(([e, f]) => socket.off(e, f));
       socket.disconnect();
     };
   }, []);
 
   const open = (id) => {
+    setOpeningUnread(rooms.find(r => r._id === id)?.unread || 0);
     setActive(id);
     setReply(null);
     setModal(null);
-    setRooms((rs) => rs.map((r) => (r._id === id ? { ...r, unread: 0 } : r)));
     if (!msgs[id]) fetchMsgs(id);
-    socket.emit('read', { roomId: id });
+    else markRead(id);
   };
 
   const add = (room) => {
+    setArchived(!!prefs[room._id]?.archived);
+    setFilter('all');
+    setQ('');
     setRooms((rs) => [room, ...rs.filter((r) => r._id !== room._id)]);
     open(room._id);
   };
@@ -197,32 +467,47 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
     }
   };
 
-  const list = useMemo(
-    () =>
-      rooms.filter((r) => {
-        const v = view(r, me);
-        return (
-          v.title.toLowerCase().includes(q.toLowerCase()) &&
-          (filter === 'all' ||
-            (filter === 'unread' && r.unread) ||
-            (filter === 'direct' && r.type === 'dm') ||
-            (filter === 'groups' && r.type !== 'dm'))
-        );
-      }),
-    [rooms, q, filter]
-  );
+  const list = useMemo(() => selectChats(rooms, prefs, r => view(r, me), filter, q, archived, settings.previews),
+    [rooms, prefs, me, q, filter, archived, settings.previews]);
+  const archivedCount = rooms.filter(r => prefs[r._id]?.archived).length;
+  const unreadCount = rooms.filter(r => !!prefs[r._id]?.archived === archived && (r.unread || prefs[r._id]?.unread)).length;
+  const totalUnread = rooms.reduce((n, r) => n + (prefs[r._id]?.muted ? 0 : r.unread), 0);
+  useEffect(() => {
+    document.title = totalUnread ? '(' + totalUnread + ') Sandesh' : 'Sandesh';
+    return () => { document.title = 'Sandesh'; };
+  }, [totalUnread]);
 
   const room = rooms.find((r) => r._id === active);
+  const userPanel = modal === 'settings' || modal === 'profile';
+  const roomPanel = modal === 'info' || modal === 'wallpaper';
+  useEffect(() => {
+    if (roomPanel && !room) setModal(null);
+  }, [roomPanel, room]);
+  const togglePanel = name => setModal(old => old === name ? null : name);
   const names = (r) =>
     Object.keys(typing[r._id] || {})
       .filter((u) => u !== me._id)
       .map((u) => r.members.find((m) => m._id === u)?.name.split(' ')[0])
       .filter(Boolean);
-  const totalUnread = rooms.reduce((a, r) => a + r.unread, 0);
+  if (deviceError && modal === 'settings') return <div className="device-settings">
+    <Settings accountOnly me={me} setMe={setMe} device={transport.device} unlink={transport.unlink}
+      s={settings} set={setSettings} notify={message => setDeviceError(message)}
+      onLogout={onLogout} onClose={() => setModal(null)} />
+  </div>;
+  if (deviceError) return <main className="boot">
+    <Logo size={56} /><p role="alert">{deviceError}</p>
+    <button className="cta" onClick={() => window.location.reload()}>Retry</button>
+    <button onClick={() => setModal('settings')}>Manage linked browsers</button>
+    <button onClick={() => onLogout()}>Sign out</button>
+  </main>;
+  const selectedRoom = rooms.find(r => r._id === options);
+  const selectedFlags = prefs[options] || {};
+  const optionsUnread = selectedRoom?.unread || selectedFlags.unread;
+  const dark = settings.theme === 'dark' || (settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
 
   return (
-    <div className={`shell ${active ? 'in-chat' : ''}`}>
-      {!conn && (
+    <div className={`shell ${active ? 'in-chat' : ''} ${userPanel ? 'has-settings' : roomPanel && room ? 'has-info' : ''}`}>
+      {started && !conn && (
         <div className="banner">
           <WifiOff size={16} strokeWidth={1.7} /> Reconnecting…
         </div>
@@ -231,17 +516,26 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
       {/* Navigation Rail */}
       <nav className="rail">
         <Logo size={42} />
-        <button className="rb on" aria-label="Chats">
+        <button className={'rb' + (!archived && !userPanel ? ' on' : '')} title="Chats" aria-label="Chats" aria-pressed={!archived && !userPanel} onClick={() => userPanel && !archived ? setModal(null) : switchList(false)}>
           <MessagesSquare size={22} strokeWidth={1.6} />
           {totalUnread > 0 && <i className="pip" />}
         </button>
+        <button className={'rb' + (archived && !userPanel ? ' on' : '')} title="Archived chats" aria-label="Archived chats" aria-pressed={archived && !userPanel} onClick={() => userPanel && archived ? setModal(null) : switchList(true)}>
+          <Archive size={21} />
+        </button>
         <div className="grow" />
-        <button className="rb" onClick={() => setModal('settings')} aria-label="Settings">
-          <Settings2 size={22} strokeWidth={1.6} />
+        <button className="rb" title="Switch theme" aria-label="Switch theme" onClick={() =>
+          setSettings({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })}>
+          {dark ? <Sun size={21} /> : <Moon size={21} />}
+        </button>
+        <button className={'rb' + (modal === 'settings' ? ' on' : '')} title="Settings"
+          onClick={() => togglePanel('settings')} aria-pressed={modal === 'settings'} aria-label="Settings">
+          <SettingsIcon size={22} strokeWidth={1.6} />
         </button>
         <button
-          className="rb avbtn"
-          onClick={() => setModal('settings')}
+          className={'rb avbtn' + (modal === 'profile' ? ' on' : '')}
+          aria-pressed={modal === 'profile'}
+          onClick={() => togglePanel('profile')}
           aria-label="Profile"
           title={`Signed in as @${me.username}`}
         >
@@ -249,17 +543,33 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
         </button>
       </nav>
 
+      {userPanel && (
+        <Settings key={modal} profileOnly={modal === 'profile'}
+          device={transport.device} unlink={transport.unlink}
+          pendingSync={sync?.state === 'approve'}
+          onSync={() => { setModal(null); controller.current.request(); }}
+          me={me}
+          setMe={setMe}
+          s={settings}
+          set={setSettings}
+          onClose={() => setModal(null)}
+          onLogout={onLogout}
+          notify={notify}
+        />
+      )}
+
       {/* Side list */}
       <aside className="side">
         <header>
+          {archived && <button className="ib" onClick={() => switchList(false)} aria-label="Back to chats"><ArrowLeft size={21} /></button>}
           <div className="side-title">
-            <h2>Chats</h2>
-            {me?.userCode && (
-              <span className="my-handle-chip" title="Your WhatsApp-style Secret Code">
-                @{me.username} • #{me.userCode}
-              </span>
-            )}
+            <h2>{archived ? 'Archived' : 'Chats'}</h2>
           </div>
+          {!archived && <button className="ib mobile-settings" aria-label="Archived chats" onClick={() => switchList(true)}><Archive size={20} /></button>}
+          <button className="ib mobile-settings" onClick={() => setModal('profile')} aria-label="Profile">
+            <Avatar name={me.name} color={me.color} avatar={me.avatar} size={29} />
+          </button>
+          <button className="ib mobile-settings" onClick={() => setModal('settings')} aria-label="Settings"><SettingsIcon size={22} /></button>
           <button className="ib fill" onClick={() => setModal('new')} aria-label="New chat">
             <SquarePen size={19} strokeWidth={1.6} />
           </button>
@@ -267,13 +577,25 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
 
         <label className="search">
           <Search size={18} strokeWidth={1.6} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search chats..." />
+          <input ref={search} value={q} onKeyDown={e => {
+            if (e.nativeEvent.isComposing || !list.length) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              open(list[0]._id);
+              requestAnimationFrame(() => document.querySelector('.cbox textarea')?.focus());
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              document.querySelector('.ritem')?.focus();
+            }
+          }} onChange={(e) => setQ(e.target.value)} placeholder="Search chats" aria-label="Search chats" />
+          {q ? <button className="clear-q" aria-label="Clear search" onClick={() => { setQ(''); search.current.focus(); }}><X size={16} /></button>
+            : <kbd>{/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>}
         </label>
 
         <div className="pills">
           {['all', 'unread', 'direct', 'groups'].map((f) => (
-            <button key={f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
-              {f[0].toUpperCase() + f.slice(1)}
+            <button key={f} aria-pressed={filter === f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>
+              {f[0].toUpperCase() + f.slice(1)}{f === 'unread' && unreadCount > 0 ? ' ' + unreadCount : ''}
             </button>
           ))}
         </div>
@@ -281,20 +603,34 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
         <div className="rooms">
           {list.map((r) => {
             const v = view(r, me);
+            const flags = prefs[r._id] || {};
             const t = names(r);
             const isOn = v.peer && online.has(v.peer._id);
             return (
+              <div key={r._id} className="chat-line">
               <button
-                key={r._id}
+                onKeyDown={e => {
+                  if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
+                  e.preventDefault();
+                  const line = e.currentTarget.parentElement;
+                  const sibling = e.key === 'ArrowDown' ? line.nextElementSibling : line.previousElementSibling;
+                  if (sibling) sibling.querySelector('.ritem')?.focus();
+                  else if (e.key === 'ArrowUp') search.current.focus();
+                }}
+                aria-current={r._id === active ? 'true' : undefined}
+                onContextMenu={e => { e.preventDefault(); setOptions(r._id); }}
                 className={`ritem ${r._id === active ? 'on' : ''}`}
                 onClick={() => open(r._id)}
               >
                 <Avatar name={v.title} color={v.color} avatar={v.avatar} online={isOn} />
                 <span className="rmid">
-                  <b>{v.title}</b>
+                  <b><span dir="auto">{v.title}</span>{flags.muted && <BellOff size={13} aria-label="Muted" />}{flags.pinned && <PinIcon size={13} aria-label="Pinned" />}</b>
                   <small className={t.length ? 'typ' : ''}>
                     {t.length
                       ? 'typing…'
+                      : !settings.previews && r.last ? 'Message preview hidden'
+                      : (drafts[r._id]?.text || drafts[r._id]?.image || drafts[r._id]?.voice) && r._id !== active
+                      ? <span className="draft">Draft · {settings.previews ? preview(drafts[r._id]) : ''}</span>
                       : r.last?.text
                       ? `${r.last.by === me._id ? 'You: ' : ''}${r.last.text}`
                       : 'No messages yet'}
@@ -302,16 +638,24 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
                 </span>
                 <span className="rend">
                   {r.last?.at && <time>{short(new Date(r.last.at))}</time>}
-                  {r.unread > 0 && <em>{r.unread > 99 ? '99+' : r.unread}</em>}
+                  {r.unread > 0 ? <em className={flags.muted ? 'quiet' : ''}>{r.unread > 99 ? '99+' : r.unread}</em>
+                    : flags.unread && <i className="reminder" aria-label="Marked unread" />}
                 </span>
               </button>
+              <button className="chat-more" aria-label={'Options for ' + v.title} onClick={() => setOptions(r._id)}><Ellipsis size={17} /></button>
+              </div>
             );
           })}
           {!list.length && (
             <div className="none">
-              {rooms.length
-                ? 'No chats match.'
-                : 'No chats yet. Start a secure conversation using Username + Secret Code.'}
+              {loading ? 'Opening your chats…' : q ? 'No chats found.' : filter === 'unread' ? 'You’re all caught up.' :
+                archived ? 'No archived chats here.' : filter !== 'all' ? 'No chats in this filter.' :
+                archivedCount ? 'All chats are archived.' : 'Start a conversation with a friend or create a group.'}
+              {!loading && <button className="empty-action" onClick={() => {
+                if (q || filter !== 'all') { setFilter('all'); setQ(''); }
+                else if (archived || archivedCount) switchList(!archived);
+                else setModal('new');
+              }}>{q || filter !== 'all' ? 'Clear filters' : archived ? 'Show chats' : archivedCount ? 'Open archive' : 'New chat'}</button>}
             </div>
           )}
         </div>
@@ -325,48 +669,82 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
             room={room}
             me={me}
             msgs={msgs[room._id]}
+            openingUnread={openingUnread}
             hasMore={more[room._id]}
-            onMore={() => fetchMsgs(room._id, msgs[room._id][0]?.createdAt)}
+            onMore={() => fetchMsgs(room._id, msgs[room._id][0])}
+            onRetry={failed[active] ? () => fetchMsgs(active) : null}
+            draft={drafts[active] || {}}
+            updateDraft={patch => changeDraft(room._id, patch)}
+            sending={sending[active]}
+            onSend={() => sendDraft(room._id)}
             names={names(room)}
             online={online}
             settings={settings}
+            wallpaper={chatWall || settings}
             reply={reply}
             setReply={setReply}
-            onBack={() => setActive(null)}
-            onInfo={() => setModal('info')}
+            onBack={() => { setModal(null); setActive(null); }}
+            stars={prefs[active]?.stars || []}
+            onStar={id => savePrefs(data => toggleStar(data, room._id, id))}
+            onForward={setForward}
+            onInfo={() => togglePanel('info')}
+            showingInfo={roomPanel}
             notify={notify}
             onZoomImage={(src) => setLightbox(src)}
           />
         ) : (
           <div className="empty">
-            <div className="orb">
-              <Logo size={76} />
-            </div>
-            <h2>Sandesh Web</h2>
-            <p>End-to-end private messaging with real-time delivery and unique Secret Codes.</p>
+            <Postcard />
+            <h2>{rooms.length ? 'Pick up a conversation' : 'Welcome to Sandesh'}</h2>
+            <p>{rooms.length ? 'Open a chat from the list or start a new one.' : 'Use a friend’s username and chat code, or create a room for your group.'}</p>
             <button className="cta slim" onClick={() => setModal('new')}>
-              Start new chat
+              <SquarePen size={16} /> New chat
             </button>
+            <small className="empty-lock"><Lock size={13} /> New messages are end-to-end encrypted</small>
           </div>
         )}
       </main>
 
+      {selectedRoom && <ChatOptions title={view(selectedRoom, me).title} flags={selectedFlags}
+        unread={optionsUnread} close={() => setOptions(null)}
+        open={() => { setOptions(null); open(options); }}
+        mark={() => {
+          if (optionsUnread) markRead(options);
+          else {
+            if (active === options) setActive(null);
+            setFlag(options, { unread: true });
+          }
+          setOptions(null);
+        }}
+        change={patch => {
+          setFlag(options, patch);
+          if (active === options && (patch.archived !== undefined || (archived && patch.pinned))) setActive(null);
+          setOptions(null);
+          notify(patch.muted !== undefined ? (patch.muted ? 'Chat muted' : 'Notifications on')
+            : patch.archived !== undefined ? (patch.archived ? 'Chat archived' : 'Moved to chats')
+            : patch.pinned ? 'Chat pinned' : 'Chat unpinned');
+        }} />}
+      {forward && <ForwardPicker rooms={rooms} getView={r => view(r, me)} close={() => setForward(null)}
+        drafts={drafts} sending={sending} choose={r => {
+          if (tombstones.current.has(forward._id)) return setForward(null);
+          setForward(null);
+          changeDraft(r._id, { text: forward.text, image: forward.image, voice: forward.voice });
+          setFilter('all');
+          setQ('');
+          setArchived(!!prefs[r._id]?.archived);
+          open(r._id);
+          requestAnimationFrame(() => document.querySelector('.cbox textarea')?.focus());
+        }} />}
       {modal === 'new' && (
         <NewChat me={me} onClose={() => setModal(null)} onDone={add} notify={notify} />
       )}
-      {modal === 'settings' && (
-        <Settings
-          me={me}
-          setMe={setMe}
-          s={settings}
-          set={setSettings}
-          onClose={() => setModal(null)}
-          onLogout={onLogout}
-          notify={notify}
-        />
-      )}
       {modal === 'info' && room && (
         <RoomInfo
+          onWallpaper={() => setModal('wallpaper')}
+          wallpaper={chatWall || settings}
+          inherited={!chatWall}
+          muted={!!prefs[room._id]?.muted}
+          toggleMute={() => setFlag(room._id, { muted: !prefs[room._id]?.muted })}
           room={room}
           me={me}
           online={online}
@@ -375,6 +753,11 @@ export default function Chat({ me, setMe, settings, setSettings, onLogout }) {
           notify={notify}
         />
       )}
+      {modal === 'wallpaper' && room && <SidePanel right title="Chat wallpaper" back={() => setModal('info')} close={() => setModal(null)}>
+        <Wallpapers settings={settings} override={chatWall} save={saveWall} reset={() => saveWall(null)} />
+      </SidePanel>}
+      {sync && !modal && !options && !lightbox && !forward &&
+        <HistoryDialog sync={sync} controller={controller.current} />}
       {lightbox && <ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />}
       {toast && (
         <div className="toast" role="status">
@@ -389,19 +772,31 @@ function Pane({
   room,
   me,
   msgs,
+  openingUnread,
   hasMore,
   onMore,
+  onRetry,
+  draft,
+  updateDraft,
+  sending,
+  onSend,
   names,
   online,
   settings,
+  wallpaper,
   reply,
   setReply,
   onBack,
   onInfo,
+  showingInfo,
   notify,
   onZoomImage,
+  onForward,
+  stars,
+  onStar,
 }) {
   const v = view(room, me);
+  const background = useMemo(() => wallStyle(wallpaper), [wallpaper]);
   const box = useRef();
   const stick = useRef(true);
   const typ = useRef(false);
@@ -409,13 +804,59 @@ function Pane({
   const ta = useRef();
   const imgInputRef = useRef();
 
-  const [text, setText] = useState('');
+  const [actionId, setActionId] = useState(null);
+  const [library, setLibrary] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [away, setAway] = useState(false);
+  const [boundary, setBoundary] = useState(null);
+  const firstPage = useRef(true);
+  const [jumpId, setJumpId] = useState(null);
+  const highlight = useRef();
+  const { text = '', image: pendingImg, voice } = draft;
+  const setText = value => updateDraft({ text: value });
+  const setPendingImg = image => updateDraft({ image });
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [match, setMatch] = useState(0);
+  const [preparing, setPreparing] = useState(false);
+  const [paging, setPaging] = useState(false);
+  const matches = useMemo(() => !query.trim() ? [] : (msgs || []).filter(m =>
+    !m.deleted && !m.inaccessible && m.text?.toLowerCase().includes(query.trim().toLowerCase())).reverse(), [query, msgs]);
+  const selected = jumpId || (finding && matches[match]?._id);
+  const jump = id => {
+    if (!byId.has(id)) return notify('Load earlier messages to view the original.');
+    setLibrary(false);
+    setJumpId(id);
+    clearTimeout(highlight.current);
+    highlight.current = setTimeout(() => setJumpId(null), 2200);
+    requestAnimationFrame(() => box.current?.querySelector('.match')?.scrollIntoView({ block: 'center' }));
+  };
+  useEffect(() => {
+    if (selected) box.current?.querySelector('.match')?.scrollIntoView({ block: 'center' });
+  }, [selected]);
+  const closeFind = () => { setFinding(false); setQuery(''); setMatch(0); };
   const [emoji, setEmoji] = useState(false);
-  const [pendingImg, setPendingImg] = useState(null);
+
 
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (!el || !msgs?.length) return;
+    if (firstPage.current) {
+      firstPage.current = false;
+      const start = firstUnread(msgs, openingUnread, me._id);
+      if (start) {
+        setBoundary(start);
+        stick.current = false;
+        const target = el.querySelector('[data-message="' + start + '"]');
+        if (target) {
+          target.scrollIntoView({ block: 'start' });
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+          setAway(!stick.current);
+          return;
+        }
+      }
+    }
+    if (stick.current) el.scrollTop = el.scrollHeight;
   }, [msgs?.length]);
 
   useEffect(() => {
@@ -429,19 +870,20 @@ function Pane({
   useEffect(
     () => () => {
       clearTimeout(tm.current);
-      if (typ.current) socket.emit('typing', { roomId: room._id, on: false });
+      clearTimeout(highlight.current);
+      if (typ.current && socket.connected) socket.emit('typing', { roomId: room._id, on: false });
     },
     []
   );
 
   const stop = () => {
     typ.current = false;
-    socket.emit('typing', { roomId: room._id, on: false });
+    if (socket.connected) socket.emit('typing', { roomId: room._id, on: false });
   };
 
   const change = (e) => {
     setText(e.target.value);
-    if (!typ.current) {
+    if (settings.typing && !typ.current && socket.connected) {
       typ.current = true;
       socket.emit('typing', { roomId: room._id, on: true });
     }
@@ -449,44 +891,29 @@ function Pane({
     tm.current = setTimeout(stop, 2000);
   };
 
-  const handleSelectImage = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 15 * 1024 * 1024) {
-      notify('Image size must be less than 15MB');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPendingImg(reader.result);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+  const attach = async file => {
+    if (!file || preparing || sending || recording) return;
+    if (voice) return notify('Remove the voice note before attaching a photo.');
+    setPreparing(true);
+    try { setPendingImg(await preparePhoto(file)); }
+    catch (err) { notify(err.message); }
+    finally { setPreparing(false); }
   };
 
   const send = () => {
-    const t = text.trim();
-    if (!t && !pendingImg) return;
+    if (recording || waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)) return;
     stick.current = true;
-    setText('');
-    const imgToSend = pendingImg;
-    setPendingImg(null);
     setEmoji(false);
     clearTimeout(tm.current);
     if (typ.current) stop();
-
-    socket.emit(
-      'message:send',
-      { roomId: room._id, text: t, image: imgToSend || undefined, replyTo: reply?._id },
-      (r) => r?.error && notify(r.error)
-    );
-    setReply(null);
+    onSend();
+    ta.current?.focus();
   };
 
   const key = (e) => {
     if (e.key === 'Escape') {
       setReply(null);
-      setPendingImg(null);
+      setEmoji(false);
     }
     if (
       e.key === 'Enter' &&
@@ -499,12 +926,19 @@ function Pane({
   };
 
   const older = async () => {
-    const h = box.current.scrollHeight;
+    if (paging) return;
+    setPaging(true);
+    const h = box.current.scrollHeight - box.current.scrollTop;
+    const previousSelection = selected;
     stick.current = false;
     await onMore();
-    setTimeout(() => {
-      box.current.scrollTop = box.current.scrollHeight - h;
-    }, 60);
+    setPaging(false);
+    requestAnimationFrame(() => {
+      if (!box.current) return;
+      const match = box.current.querySelector('.match');
+      if (match && !previousSelection) match.scrollIntoView({ block: 'center' });
+      else box.current.scrollTop = box.current.scrollHeight - h;
+    });
   };
 
   const sub = names.length ? (
@@ -522,9 +956,27 @@ function Pane({
   );
 
   const isGroup = room.type !== 'dm';
+  const waiting = room.members.some(m => !m.publicKey);
+  const byId = useMemo(() => new Map(msgs?.map(m => [m._id, m])), [msgs]);
 
+  const action = byId.get(actionId);
+  const erase = () => {
+    if (!window.confirm('Delete this message for everyone?')) return;
+    setActionId(null);
+    if (!socket.connected) return notify('Reconnect before deleting.');
+    socket.timeout(10000).emit('message:delete', { messageId: actionId }, (error, result) => {
+      if (error || !result?.ok) notify(result?.error || 'Deletion unconfirmed.');
+    });
+  };
   return (
     <>
+      {action && !action.deleted && <MessageOptions message={action} mine={action.sender._id === me._id}
+        starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
+        reply={() => { setReply(action); setActionId(null); requestAnimationFrame(() => ta.current?.focus()); }}
+        forward={() => { setActionId(null); onForward(action); }}
+        onStar={() => { onStar(actionId); setActionId(null); }} />}
+      {library && <Library rows={msgs || []} stars={stars} close={() => setLibrary(false)} jump={jump}
+        viewImage={src => { setLibrary(false); onZoomImage(src); }} more={hasMore} loadMore={older} paging={paging} />}
       <header className="chead">
         <button className="ib back" onClick={onBack} aria-label="Back">
           <ArrowLeft size={21} strokeWidth={1.6} />
@@ -536,45 +988,72 @@ function Pane({
           size={42}
           online={v.peer && online.has(v.peer._id)}
         />
-        <div className="hmid">
-          <b>{v.title}</b>
+        <button className="hmid" onClick={onInfo}>
+          <b dir="auto">{v.title}</b>
           <small>{sub}</small>
-        </div>
-        <button className="ib" onClick={onInfo} aria-label="Chat info">
+        </button>
+        <button className="ib" aria-label="Find messages" onClick={() => finding ? closeFind() : setFinding(true)}><Search size={20} /></button>
+        <button className="ib" onClick={() => setLibrary(true)} aria-label="Shared and starred" title="Shared and starred"><FolderOpen size={21} /></button>
+        <button className="ib" onClick={onInfo} aria-expanded={showingInfo} aria-label="Chat info">
           <Info size={21} strokeWidth={1.6} />
         </button>
       </header>
 
+      <button className={'encryption-note' + (waiting ? ' waiting' : '')} onClick={onInfo}>
+        <Lock size={13} />
+        {waiting ? 'Sending paused until all members set up encryption.'
+          : room.type === 'public' ? 'End-to-end encrypted · Anyone can join this public room'
+          : 'End-to-end encrypted'}
+      </button>
+      {finding && <div className="find-messages">
+        <label className="search"><input autoFocus value={query} placeholder="Find in loaded messages"
+          aria-label="Find in loaded messages" onChange={e => { setQuery(e.target.value); setMatch(0); }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') closeFind();
+            if (e.key === 'Enter' && matches.length) setMatch((match + 1) % matches.length);
+          }} /></label>
+        {hasMore && <button className="earlier-search" disabled={paging} onClick={older}>Earlier</button>}
+        <small>{matches.length ? (match + 1) + ' / ' + matches.length : '0'}</small>
+        <button className="ib sm" aria-label="Older match" disabled={!matches.length} onClick={() => setMatch((match + 1) % matches.length)}><ChevronUp size={18} /></button>
+        <button className="ib sm" aria-label="Newer match" disabled={!matches.length} onClick={() => setMatch((match - 1 + matches.length) % matches.length)}><ChevronDown size={18} /></button>
+        <button className="ib sm" aria-label="Close search" onClick={closeFind}><X size={18} /></button>
+      </div>}
+
       <div
-        className="msgs"
+        className="msgs wall-surface" style={background}
         ref={box}
+        onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+        onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files[0]); }}
         onScroll={() => {
           const e = box.current;
-          stick.current = e.scrollHeight - e.scrollTop - e.clientHeight < 120;
+          stick.current = e.scrollHeight - e.scrollTop - e.clientHeight < 90;
+          setAway(!stick.current);
         }}
         aria-live="polite"
       >
         {hasMore && (
-          <button className="older" onClick={older}>
+          <button className="older" disabled={paging} onClick={older}>
             <ChevronUp size={16} /> Load earlier messages
           </button>
         )}
-        {!msgs && <div className="none">Loading…</div>}
-        {msgs?.length === 0 && <div className="none">No messages yet. Send a message or photo to start!</div>}
+        {!msgs && (onRetry ? <button className="older" onClick={onRetry}>Retry loading messages</button> : <div className="none">Loading…</div>)}
+        {msgs?.length === 0 && <div className="none">Send the first message</div>}
         {msgs?.map((m, i) => {
           const d = new Date(m.createdAt);
           const p = msgs[i - 1];
+          const quote = m.replyTo && byId.get(m.replyTo._id);
           const newDay = !p || !isSameDay(d, new Date(p.createdAt));
           const first =
             newDay || p.sender._id !== m.sender._id || d - new Date(p.createdAt) > 300000;
           const mine = m.sender._id === me._id;
           return (
-            <div key={m._id} className="mwrap">
+            <div key={m._id} data-message={m._id} className={selected === m._id ? "mwrap match" : "mwrap"}>
               {newDay && (
                 <div className="day">
                   <span>{day(d)}</span>
                 </div>
               )}
+              {boundary === m._id && <div className="unread-divider"><span>New messages</span></div>}
               <div className={`row ${mine ? 'mine' : ''} ${first ? 'first' : ''}`}>
                 {isGroup && !mine && (
                   <span className="avslot">
@@ -590,66 +1069,49 @@ function Pane({
                 )}
                 <div className="bub">
                   {isGroup && !mine && first && (
-                    <b className="who" style={{ color: `var(--n${m.sender.color % 6})` }}>
+                    <b className="who">
                       {m.sender.name}
                     </b>
                   )}
-                  {m.replyTo && (
-                    <div className="quote">
+                  {m.archived && !m.deleted && <small className="security-label">Encrypted archive · Before forward secrecy</small>}
+                  {m.legacy && !m.deleted && <small className="security-label">Older message · Not end-to-end encrypted</small>}
+                  {m.replyTo && !m.inaccessible && (
+                    <button className="quote" disabled={m.replyTo.deleted || quote?.deleted} onClick={() => jump(m.replyTo._id)}>
                       <b>{m.replyTo.sender?.name}</b>
                       <span>
-                        {m.replyTo.deleted
-                          ? 'Message deleted'
-                          : m.replyTo.image
-                          ? '📷 Photo'
-                          : m.replyTo.text}
+                        {m.replyTo.deleted || quote?.deleted ? 'Message deleted'
+                          : quote ? preview(quote) : 'Earlier message'}
                       </span>
-                    </div>
+                    </button>
                   )}
 
                   {/* Render Image Message */}
                   {!m.deleted && m.image && (
-                    <div
+                    <button
                       className="msg-img-container"
                       onClick={() => onZoomImage(m.image)}
                       title="Click to zoom photo"
                     >
-                      <img src={m.image} alt="Sent photo" className="chat-msg-img" />
-                    </div>
+                      <img src={m.image} alt="Sent photo" className="chat-msg-img" onLoad={() => {
+                        if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+                      }} />
+                    </button>
                   )}
 
+                  {!m.deleted && m.voice && <VoicePlayer voice={m.voice} />}
                   {m.deleted ? (
                     <i className="gone">This message was deleted</i>
                   ) : (
-                    m.text && <span className="txt">{m.text}</span>
+                    m.text && <RichText text={m.text} />
                   )}
 
-                  <time>{format(d, 'HH:mm')}</time>
-
-                  {!m.deleted && (
-                    <div className="acts">
-                      <button
-                        onClick={() => {
-                          setReply(m);
-                          ta.current?.focus();
-                        }}
-                        aria-label="Reply"
-                        title="Reply"
-                      >
-                        <CornerUpLeft size={16} strokeWidth={1.7} />
-                      </button>
-                      {mine && (
-                        <button
-                          onClick={() => socket.emit('message:delete', { messageId: m._id })}
-                          aria-label="Delete"
-                          title="Delete message"
-                        >
-                          <Trash2 size={16} strokeWidth={1.7} />
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, HH:mm')}>
+                    {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
+                    {format(d, 'HH:mm')}{mine && !m.deleted && !m.inaccessible && <Check size={14} aria-label="Sent" />}
+                  </time>
                 </div>
+                {!m.deleted && !m.inaccessible && <button className="msg-more" aria-label="Message options"
+                  onClick={() => setActionId(m._id)}><Ellipsis size={17} /></button>}
               </div>
             </div>
           );
@@ -658,12 +1120,20 @@ function Pane({
 
       {/* Composer Footer */}
       <footer className="composer">
+        {away && <button className="latest" aria-label="Jump to latest" onClick={() => {
+          closeFind();
+          box.current.scrollTop = box.current.scrollHeight;
+        }}><ArrowDown size={18} /></button>}
+        {voice && <div className="pending-img-bar">
+          <VoicePlayer voice={voice} />
+          <button className="ib" aria-label="Discard voice note" disabled={sending} onClick={() => updateDraft({ voice: null })}><Trash2 size={18} /></button>
+        </div>}
         {/* Pending Image Preview Banner */}
         {pendingImg && (
           <div className="pending-img-bar">
-            <div className="pending-img-preview" onClick={() => onZoomImage(pendingImg)}>
+            <button className="pending-img-preview" onClick={() => onZoomImage(pendingImg)}>
               <img src={pendingImg} alt="Preview" />
-            </div>
+            </button>
             <div className="pending-img-info">
               <b>Photo attached</b>
               <small>Add optional caption below or send directly</small>
@@ -684,7 +1154,7 @@ function Pane({
             <CornerUpLeft size={16} strokeWidth={1.7} />
             <div>
               <b>{reply.sender.name}</b>
-              <span>{reply.image ? '📷 Photo' : reply.text}</span>
+              <span>{preview(reply)}</span>
             </div>
             <button
               className="ib sm"
@@ -702,7 +1172,7 @@ function Pane({
               <button
                 key={e}
                 onClick={() => {
-                  setText(text + e);
+                  if (text.length + e.length <= 2000) setText(text + e);
                   ta.current?.focus();
                 }}
               >
@@ -712,10 +1182,12 @@ function Pane({
           </div>
         )}
 
-        <div className="cbox">
+        {recording ? <VoiceRecorder cancel={() => setRecording(false)} notify={notify}
+          onReady={clip => { updateDraft({ voice: clip }); setRecording(false); }} /> : <div className="cbox">
           <button
             className="ib"
             onClick={() => setEmoji(!emoji)}
+            aria-expanded={emoji}
             aria-label="Emoji"
             title="Add Emoji"
           >
@@ -725,6 +1197,7 @@ function Pane({
           {/* Photo / Image Attachment Button */}
           <button
             className="ib"
+            disabled={sending || preparing || !!voice}
             onClick={() => imgInputRef.current?.click()}
             aria-label="Attach Photo"
             title="Send Photo"
@@ -734,52 +1207,52 @@ function Pane({
           <input
             type="file"
             ref={imgInputRef}
-            onChange={handleSelectImage}
-            accept="image/*"
+            onChange={e => { attach(e.target.files[0]); e.target.value = ''; }}
+            accept={acceptedTypes}
             style={{ display: 'none' }}
           />
 
           <textarea
             ref={ta}
+            aria-label="Message"
+            readOnly={sending}
+            maxLength={2000}
             rows={1}
             value={text}
             onChange={change}
             onKeyDown={key}
+            onPaste={e => {
+              const file = e.clipboardData.files[0];
+              if (file?.type.startsWith('image/')) { e.preventDefault(); attach(file); }
+            }}
             placeholder={pendingImg ? 'Add a caption…' : 'Write a message'}
           />
 
-          <button
+          {text.length >= 1800 && <small className="remaining">{2000 - text.length}</small>}
+          {!text.trim() && !pendingImg && !voice && !preparing
+            ? <button className="send" aria-label="Record voice note" title="Record voice note" disabled={waiting || sending}
+              onClick={() => { setEmoji(false); setRecording(true); }}><Mic size={20} /></button>
+            : <button
             className="send"
             onClick={send}
-            disabled={!text.trim() && !pendingImg}
+            disabled={waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)}
             aria-label="Send"
           >
-            <SendHorizontal size={20} strokeWidth={1.8} />
-          </button>
-        </div>
+            {sending || preparing ? <Loader2 className="spin" size={20} /> : <SendHorizontal size={20} strokeWidth={1.8} />}
+          </button>}
+        </div>}
       </footer>
     </>
   );
 }
 
-function RoomInfo({ room, me, online, onClose, onLeave, notify }) {
+function RoomInfo({ onWallpaper, wallpaper, inherited, muted, toggleMute, room, me, online, onClose, onLeave, notify }) {
   const v = view(room, me);
-  const [copied, setCopied] = useState(false);
-
-  const copyPeerCode = () => {
-    if (v.peer?.userCode) {
-      navigator.clipboard?.writeText(v.peer.userCode);
-      setCopied(true);
-      notify('Secret code copied!');
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
-
   return (
-    <Modal title={room.type === 'dm' ? 'Contact Info' : 'Room Info'} onClose={onClose}>
+    <SidePanel right title={room.type === 'dm' ? 'Contact info' : 'Room info'} close={onClose}>
       <div className="infohead">
         <Avatar name={v.title} color={v.color} avatar={v.avatar} size={84} />
-        <h3>{v.title}</h3>
+        <h3 dir="auto">{v.title}</h3>
         <span className="tag">
           {room.type === 'dm' ? (
             `@${v.peer.username}`
@@ -796,33 +1269,24 @@ function RoomInfo({ room, me, online, onClose, onLeave, notify }) {
         {room.type === 'dm' && v.peer.bio && <p className="muted">{v.peer.bio}</p>}
       </div>
 
-      {/* WhatsApp Secret Code Badge in DM Info */}
-      {room.type === 'dm' && v.peer?.userCode && (
-        <div className="secret-code-card">
-          <div className="secret-code-head">
-            <b>Unique WhatsApp Secret Code</b>
-            <small>Used to verify and establish connection with @{v.peer.username}</small>
-          </div>
-          <div className="secret-code-actions">
-            <div className="secret-code-badge">
-              <span>#</span>
-              <b>{v.peer.userCode}</b>
-            </div>
-            <button type="button" className="btn-copy" onClick={copyPeerCode}>
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <section className="panel-section">
+        <h3>Chat settings</h3>
+        <WallpaperLink value={wallpaper} inherited={inherited} onClick={onWallpaper} />
+        <button className="panel-link" role="switch" aria-label="Mute notifications" aria-checked={muted} onClick={toggleMute}>
+          <BellOff size={20} />
+          <span><b>Mute notifications</b><small>On this device</small></span>
+          <span className={'sw' + (muted ? ' on' : '')}><i /></span>
+        </button>
+      </section>
+      <section className="panel-section">
+        <h3><Lock size={15} /> End-to-end encryption</h3>
+        <SafetyNumbers members={room.members} owner={me._id} />
+      </section>
 
       {room.code && (
         <button
           className="code"
-          onClick={() => {
-            navigator.clipboard?.writeText(room.code);
-            notify('Invite code copied');
-          }}
+          onClick={() => copyText(room.code, notify)}
         >
           <span>Invite code</span>
           <b>{room.code}</b>
@@ -830,10 +1294,22 @@ function RoomInfo({ room, me, online, onClose, onLeave, notify }) {
         </button>
       )}
 
+      {room.type === 'private' && room.admin === me._id && (
+        <button className="text-btn" onClick={async () => {
+          if (!window.confirm('Replace this invite? The old code will stop working.')) return;
+          try {
+            await api.post('/rooms/' + room._id + '/rotate-invite');
+            notify('Invite code changed');
+          } catch (e) { notify(errMsg(e)); }
+        }}>Replace invite code</button>
+      )}
+
       {room.type !== 'dm' && (
-        <div className="members">
-          {room.members.map((m) => (
-            <div key={m._id}>
+        <section className="panel-section members">
+          <h3>{room.members.length} {room.members.length === 1 ? 'member' : 'members'}</h3>
+          {room.members.map(member => {
+            const m = member._id === me._id ? me : member;
+            return <div key={m._id}>
               <Avatar
                 name={m.name}
                 color={m.color}
@@ -846,19 +1322,21 @@ function RoomInfo({ room, me, online, onClose, onLeave, notify }) {
                   {m.name}
                   {m._id === me._id && ' (you)'}
                 </b>
-                <small>@{m.username} • #{m.userCode || 'code'}</small>
+                <small>@{m.username}</small>
               </span>
               {room.admin === m._id && <em>Admin</em>}
-            </div>
-          ))}
-        </div>
+            </div>;
+          })}
+        </section>
       )}
 
       {room.type !== 'dm' && (
-        <button className="danger" onClick={onLeave}>
+        <button className="danger" onClick={() => window.confirm(room.members.length === 1
+          ? 'You are the last member. Leaving will permanently delete this room and its messages. Leave anyway?'
+          : 'Leave this room? If you rejoin, you will only see messages sent after rejoining.') && onLeave()}>
           <LogOut size={18} strokeWidth={1.6} /> Leave room
         </button>
       )}
-    </Modal>
+    </SidePanel>
   );
 }

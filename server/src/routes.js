@@ -1,362 +1,284 @@
-import { Router } from 'express';
-import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
+import { clustered, rateStore } from './cloud.js';
+import { attachDevices } from './devices.js';
+import { deliverArchive } from './history.js';
+import { enrollment, authorizeDevice } from './encryption.js';
+import { Router, json } from 'express';
+import { attachGmail } from './gmail.js';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import rateLimit from 'express-rate-limit';
-import { User, Room, Message, withRefs } from './models.js';
-import { sign, requireAuth } from './auth.js';
-import { generateUniqueUserCode } from './localStore.js';
+import { User, Room, Message, withRefs, nextCode } from './models.js';
+import { endSession, startSession, requireAuth, revokeSessions, getBrowser, saveBrowser } from './auth.js';
+import { photo, safeImage, presentMessage, validId } from './media.js';
+import { syncPresence } from './socket.js';
 
 export const api = Router();
-const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 const bad = (res, message, code = 400) => res.status(code).json({ message });
-const PUB = 'name username color avatar userCode bio lastSeen';
-const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const code = () => Math.random().toString(36).slice(2, 8).toUpperCase();
-
-const me = (u) => ({
-  _id: u.id,
-  name: u.name,
-  username: u.username,
-  email: u.email,
-  bio: u.bio || '',
-  color: u.color ?? 0,
-  avatar: u.avatar || '',
-  userCode: u.userCode || ''
+const clean = value => typeof value === 'string' ? value.trim() : '';
+const PUB = 'name username color avatar bio lastSeen publicKey';
+const search = q => new RegExp(clean(q).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+const limit = (count, opts = {}) => rateLimit({
+  ...(clustered && { store: rateStore() }),
+  windowMs: 15 * 60 * 1000, limit: count, standardHeaders: true, legacyHeaders: false,
+  message: { message: 'Too many attempts. Please try again later.' }, ...opts
+});
+const myProfile = u => ({
+  _id: u.id, name: u.name, username: u.username, email: u.email, bio: u.bio || '',
+  color: u.color ?? 0, avatar: safeImage(u.avatar), userCode: u.userCode, emailVerified: !!(u.emailVerifiedAt || u.googleSubject)
 });
 
-const shape = async (room, uid) => {
-  const since = room.reads?.get ? (room.reads.get(uid) || new Date(0)) : (room.reads?.[uid] || new Date(0));
-  const unread = await Message.countDocuments({
-    room: room._id,
-    sender: { $ne: uid },
-    createdAt: { $gt: since },
-    deleted: { $ne: true }
-  });
-  return {
-    _id: room.id,
-    name: room.name,
-    type: room.type,
-    code: room.type === 'dm' ? undefined : room.code,
-    admin: room.admin,
-    members: room.members,
-    last: room.last,
-    unread
-  };
-};
-
-const mine = (uid) => Room.find({ members: uid }).populate('members', PUB).sort({ 'last.at': -1, updatedAt: -1 });
-const joinSockets = (req, uids, roomId) => uids.forEach((u) => req.app.get('io').in(`user:${u}`).socketsJoin(`room:${roomId}`));
-const announce = (req, room) => req.app.get('io').to(`room:${room.id}`).emit('room:members', { roomId: room.id, members: room.members });
-
-// Helper to decode Google JWT token if provided
-function decodeGoogleJwt(token) {
-  try {
-    const base64Url = token.split('.')[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(
-      Buffer.from(base64, 'base64')
-        .toString('binary')
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-    return JSON.parse(jsonPayload);
-  } catch (e) {
-    return null;
-  }
+async function signIn(req, res, user, status = 200) {
+  await startSession(req, res, user.id, res.locals.authProvider);
+  res.status(status).json({ user: myProfile(user), wrappedRecovery: res.locals.wrappedRecovery });
 }
 
-api.use('/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 120 }));
-
-// Standard Email/Username registration
-api.post('/auth/register', wrap(async (req, res) => {
-  const { name, username, email, password, avatar } = req.body || {};
-  if (!name?.trim() || !/^[a-z0-9_]{3,20}$/i.test(username || '') || !/^\S+@\S+\.\S+$/.test(email || '') || (password || '').length < 8) {
-    return bad(res, 'Enter your name, a valid username (3–20 letters, numbers or _), a valid email and a password of at least 8 characters.');
-  }
-
-  // Ensure unique username & email
-  if (await User.findOne({ $or: [{ username: username.toLowerCase() }, { email: email.toLowerCase() }] })) {
-    return bad(res, 'That username or email is already in use.', 409);
-  }
-
-  // Generate unique 6-digit user secret code (WhatsApp style)
-  let userCode = generateUniqueUserCode();
-  let attempts = 0;
-  while (await User.findOne({ userCode }) && attempts < 50) {
-    userCode = generateUniqueUserCode();
-    attempts++;
-  }
-
-  const u = await User.create({
-    name: name.trim(),
-    username: username.toLowerCase(),
-    email: email.toLowerCase(),
-    password: await bcrypt.hash(password, 12),
-    color: Math.floor(Math.random() * 6),
-    avatar: typeof avatar === 'string' ? avatar : '',
-    userCode
-  });
-
-  res.status(201).json({ token: sign(u.id), user: me(u) });
+api.use(limit(1200));
+api.post('/auth/logout', wrap(async (req, res) => {
+  await endSession(req, res);
+  res.sendStatus(204);
 }));
+api.use('/auth', limit(65));
+const smallBody = json({ limit: '16kb', inflate: false });
+const profileBody = json({ limit: '720kb', inflate: false });
+api.post(['/auth/register', '/auth/login'], (_req, res) => bad(res, 'Use Gmail verification to continue.', 410));
+attachGmail(api, { wrap, limit, smallBody, signIn });
 
-// Standard Login
-api.post('/auth/login', wrap(async (req, res) => {
-  const { login = '', password = '' } = req.body || {};
-  const u = await User.findOne({
-    $or: [{ username: login.toLowerCase() }, { email: login.toLowerCase() }]
-  }).select('+password');
-
-  if (!u || !(await bcrypt.compare(password, u.password))) {
-    return bad(res, 'Incorrect username/email or password.', 401);
-  }
-  res.json({ token: sign(u.id), user: me(u) });
-}));
-
-// Real Google OAuth / Gmail Sign-in
-api.post('/auth/google', wrap(async (req, res) => {
-  const { credential, email: directEmail, name: directName, picture: directPicture } = req.body || {};
-  let email = directEmail;
-  let name = directName;
-  let avatar = directPicture;
-  let googleId = '';
-
-  if (credential) {
-    const payload = decodeGoogleJwt(credential);
-    if (payload) {
-      email = payload.email || email;
-      name = payload.name || name;
-      avatar = payload.picture || avatar;
-      googleId = payload.sub || '';
-    }
-  }
-
-  if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
-    return bad(res, 'Invalid Google account data. Please provide a valid email.');
-  }
-
-  email = email.toLowerCase().trim();
-  let u = await User.findOne({ email });
-
-  if (u) {
-    // If existing user, update avatar/googleId if missing
-    if (!u.avatar && avatar) {
-      u.avatar = avatar;
-      await u.save();
-    }
-    if (!u.userCode) {
-      u.userCode = generateUniqueUserCode();
-      await u.save();
-    }
-    return res.json({ token: sign(u.id), user: me(u) });
-  }
-
-  // Generate unique username from email handle
-  let baseUsername = email.split('@')[0].replace(/[^a-z0-9_]/gi, '').toLowerCase().slice(0, 15);
-  if (baseUsername.length < 3) baseUsername = 'user_' + baseUsername;
-  let proposedUsername = baseUsername;
-  let counter = 1;
-  while (await User.findOne({ username: proposedUsername })) {
-    proposedUsername = `${baseUsername}${counter++}`;
-  }
-
-  // Generate unique 6-digit user secret code
-  let userCode = generateUniqueUserCode();
-  while (await User.findOne({ userCode })) {
-    userCode = generateUniqueUserCode();
-  }
-
-  // Create new user with real Google account details
-  const randomPass = crypto.randomBytes(24).toString('hex');
-  u = await User.create({
-    name: (name || baseUsername).trim().slice(0, 40),
-    username: proposedUsername,
-    email,
-    password: await bcrypt.hash(randomPass, 12),
-    avatar: avatar || '',
-    userCode,
-    color: Math.floor(Math.random() * 6),
-    googleId
-  });
-
-  res.status(201).json({ token: sign(u.id), user: me(u) });
+const hexKey = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+api.post('/auth/browser', limit(15), smallBody, wrap(async (req, res) => {
+  const { username, browser, token } = req.body || {};
+  const denied = () => bad(res, 'Check your username and password, or use a Gmail code on a new browser.', 401);
+  if (req.body?.password !== undefined || !hexKey(browser) || !hexKey(token) || typeof username !== 'string' || !/^[a-z0-9_]{3,20}$/.test(username)) return denied();
+  const user = await User.findOne({ username });
+  if (!user?.publicKey || (!user.emailVerifiedAt && !user.googleSubject)) return denied();
+  const grant = await getBrowser(user.id, browser);
+  const hash = createHash('sha256').update(token).digest();
+  if (!grant || !timingSafeEqual(hash, Buffer.from(grant.loginHash, 'hex'))) return denied();
+  res.locals.authProvider = 'password';
+  await signIn(req, res, user);
 }));
 
 api.use(requireAuth);
-
-// Get current profile
 api.get('/me', wrap(async (req, res) => {
   const u = await User.findById(req.uid);
   if (!u) return bad(res, 'Account not found.', 401);
   if (!u.userCode) {
-    u.userCode = generateUniqueUserCode();
+    u.userCode = await nextCode();
     await u.save();
   }
-  res.json(me(u));
+  res.json(myProfile(u));
 }));
 
-// Update profile (name, bio, color, avatar, userCode)
-api.patch('/me', wrap(async (req, res) => {
-  const { name, bio, color, avatar, userCode } = req.body || {};
+api.patch('/me', limit(40), profileBody, wrap(async (req, res) => {
+  const { name, bio, avatar, color } = req.body || {};
   const u = await User.findById(req.uid);
-  if (!u) return bad(res, 'User not found.', 404);
-
-  if (name?.trim()) u.name = name.trim().slice(0, 40);
-  if (typeof bio === 'string') u.bio = bio.slice(0, 140);
+  if (!u) return bad(res, 'Account not found.', 401);
+  if (name !== undefined) {
+    if (!clean(name) || clean(name).length > 40) return bad(res, 'Enter a display name of up to 40 characters.');
+    u.name = name.trim();
+  }
+  if (typeof bio === 'string') u.bio = bio.trim().slice(0, 140);
   if (Number.isInteger(color) && color >= 0 && color < 6) u.color = color;
-  if (typeof avatar === 'string') u.avatar = avatar;
-
-  if (userCode !== undefined) {
-    const cleanCode = String(userCode).trim().replace('#', '');
-    if (!/^[a-zA-Z0-9]{4,10}$/.test(cleanCode)) {
-      return bad(res, 'Secret code must be 4 to 10 alphanumeric characters (e.g. 6-digit PIN).');
-    }
-    // Check uniqueness
-    const existing = await User.findOne({ userCode: cleanCode });
-    if (existing && String(existing._id) !== String(u._id)) {
-      return bad(res, 'This secret code is already taken by another user. Try randomizing or choose another.', 409);
-    }
-    u.userCode = cleanCode;
-  }
-
+  if (avatar !== undefined && avatar !== u.avatar) u.avatar = avatar === '' ? '' : await photo(avatar, true);
   await u.save();
-  res.json(me(u));
+  res.json(myProfile(u));
 }));
 
-// Regenerate unique secret code (WhatsApp style)
-api.post('/me/regenerate-code', wrap(async (req, res) => {
+api.use(smallBody);
+attachDevices(api, wrap, limit);
+api.post('/me/browser', limit(15), wrap(async (req, res) => {
+  const { browser, loginHash, wrappedRecovery, authorization } = req.body || {};
+  if (!hexKey(browser) || !hexKey(loginHash) || typeof wrappedRecovery !== 'string' ||
+      !/^[A-Za-z0-9+/]{120,172}={0,2}$/.test(wrappedRecovery)) return bad(res, 'Invalid browser settings.');
+  try {
+    await authorizeDevice(await User.findById(req.uid), req.unlockTag, 'browser-login', browser,
+      [loginHash, wrappedRecovery], authorization);
+  } catch { return bad(res, 'Unlock your chats before enabling browser sign-in.', 403); }
+  await saveBrowser(req.uid, browser, loginHash, wrappedRecovery);
+  res.sendStatus(204);
+}));
+api.get('/me/encryption', wrap(async (req, res) => {
+  const user = await User.findById(req.uid).select('+keyBackup');
+  if (!user) return bad(res, 'Account not found.', 401);
+  res.json({ publicKey: user.publicKey, backup: user.keyBackup, tag: req.unlockTag, refreshLogin: req.loginProvider === 'otp' });
+}));
+
+api.post('/me/encryption', limit(10), wrap(async (req, res) => {
+  let record;
+  try { record = await enrollment(req.uid, req.body); }
+  catch { return bad(res, 'Invalid encryption identity.'); }
+  const saved = await User.updateOne({ _id: req.uid, publicKey: { $exists: false } }, { $set: record });
+  if (!saved.matchedCount) return bad(res, 'Encryption already set up. Reload and use your recovery key.', 409);
+  const rooms = await Room.find({ members: req.uid }).select('_id');
+  const targets = rooms.map(room => 'room:' + room.id);
+  if (targets.length) req.app.get('io').to(targets).emit('rooms:refresh');
+  res.status(201).json({ ok: true });
+}));
+
+api.post('/me/sign-out-all', wrap(async (req, res) => {
+  await revokeSessions(req, res);
+  res.sendStatus(204);
+}));
+
+api.post('/me/regenerate-code', limit(10), wrap(async (req, res) => {
   const u = await User.findById(req.uid);
-  if (!u) return bad(res, 'User not found.', 404);
-
-  let newCode = generateUniqueUserCode();
-  while (await User.findOne({ userCode: newCode })) {
-    newCode = generateUniqueUserCode();
-  }
-
-  u.userCode = newCode;
+  if (!u) return bad(res, 'Account not found.', 401);
+  u.userCode = await nextCode();
   await u.save();
-  res.json({ userCode: newCode, user: me(u) });
+  res.json({ userCode: u.userCode, user: myProfile(u) });
 }));
 
-// Search users (only returns name, username, color, avatar; secret code is never exposed publicly!)
-api.get('/users', wrap(async (req, res) => {
-  const q = esc(req.query.q || '');
-  if (!q.trim()) return res.json([]);
-  res.json(
-    await User.find({
-      _id: { $ne: req.uid },
-      $or: [{ username: new RegExp(q, 'i') }, { name: new RegExp(q, 'i') }]
-    })
-      .select('name username color avatar')
-      .limit(15)
-  );
-}));
+const shape = async (room, uid) => {
+  const joined = new Date(room.joinedAt?.get(uid) || 0);
+  const since = new Date(Math.max(joined, new Date(room.reads?.get(uid) || 0)));
+  const unread = await Message.countDocuments({
+    room: room._id, sender: { $ne: uid }, createdAt: { $gt: since }, deleted: { $ne: true }
+  });
+  return {
+    _id: room.id, name: room.name, type: room.type, admin: room.admin,
+    code: room.type === 'public' || (room.type === 'private' && String(room.admin) === uid) ? room.code : undefined,
+    members: room.members, last: room.last?.at && new Date(room.last.at) >= joined ? room.last : undefined, unread
+  };
+};
+const joinSockets = (io, users, id) => {
+  for (const uid of users) io.in('user:' + uid).socketsJoin('room:' + id);
+  syncPresence(io, id).catch(() => console.warn('Presence update failed'));
+};
+const announce = (io, room) => io.to('room:' + room.id).emit('room:members', {
+  roomId: room.id, members: room.members, admin: room.admin
+});
 
-// WhatsApp-style Direct Messaging by Username + Secret Code
-// Both must match to protect user privacy!
-api.post('/dm/connect', wrap(async (req, res) => {
-  const { username, code: rawCode } = req.body || {};
-  if (!username?.trim() || !rawCode?.trim()) {
-    return bad(res, 'Please provide both the recipient’s Username (@username) and their Secret Code to start a chat.');
+const invites = limit(30);
+const perUser = limit(15, { keyGenerator: req => req.uid });
+api.post('/dm/connect', invites, perUser, wrap(async (req, res) => {
+  const username = clean(req.body?.username).toLowerCase().replace(/^@/, '');
+  const code = clean(req.body?.code).replace(/^#/, '');
+  if (!/^[a-z0-9_]{3,20}$/.test(username) || !/^[a-z0-9]{4,10}$/i.test(code)) {
+    return bad(res, 'Enter a valid username and chat code.');
   }
-
-  const cleanUsername = username.trim().toLowerCase().replace(/^@/, '');
-  const cleanCode = rawCode.trim().replace(/^#/, '');
-
-  const other = await User.findOne({ username: cleanUsername });
-  if (!other) {
-    return bad(res, `No user found with username @${cleanUsername}.`, 404);
-  }
-
-  if (String(other._id) === String(req.uid)) {
-    return bad(res, 'You cannot start a direct message with yourself.');
-  }
-
-  if (String(other.userCode).trim() !== cleanCode) {
-    return bad(
-      res,
-      `Incorrect Secret Code for @${other.username}. To protect privacy, Sandesh requires both the exact username and the unique secret code.`,
-      403
-    );
-  }
-
-  let room = await Room.findOne({ type: 'dm', members: { $all: [req.uid, other.id], $size: 2 } });
+  const other = await User.findOne({ username, userCode: code });
+  if (!other || other.id === req.uid) return bad(res, 'Check the username and chat code.', 403);
+  const members = [req.uid, other.id].sort();
+  const dmKey = members.join(':');
+  let room = await Room.findOne({ type: 'dm', members: { $all: members, $size: 2 } });
   if (!room) {
-    room = await Room.create({ type: 'dm', members: [req.uid, other.id] });
+    try { room = await Room.create({ type: 'dm', dmKey, members }); }
+    catch (err) {
+      if (err.code !== 11000) throw err;
+      room = await Room.findOne({ dmKey });
+    }
   }
-
-  joinSockets(req, [req.uid, other.id], room.id);
-  const populated = await Room.findById(room.id).populate('members', PUB);
-  res.json(await shape(populated, req.uid));
-}));
-
-// Legacy /dm/:userId for existing active chats
-api.post('/dm/:userId', wrap(async (req, res) => {
-  const other = await User.findById(req.params.userId);
-  if (!other || other.id === req.uid) return bad(res, 'Choose another person to message.');
-  let room = await Room.findOne({ type: 'dm', members: { $all: [req.uid, other.id], $size: 2 } });
-  if (!room) room = await Room.create({ type: 'dm', members: [req.uid, other.id] });
-  joinSockets(req, [req.uid, other.id], room.id);
-  res.json(await shape(await room.populate('members', PUB), req.uid));
+  const io = req.app.get('io');
+  joinSockets(io, members, room.id);
+  io.to('user:' + other.id).emit('rooms:refresh');
+  res.json(await shape(await Room.findById(room.id).populate('members', PUB), req.uid));
 }));
 
 api.get('/rooms', wrap(async (req, res) => {
-  res.json(await Promise.all((await mine(req.uid)).map((r) => shape(r, req.uid))));
+  const rooms = await Room.find({ members: req.uid }).populate('members', PUB).sort({ 'last.at': -1, updatedAt: -1 });
+  res.json(await Promise.all(rooms.map(r => shape(r, req.uid))));
 }));
 
 api.get('/rooms/discover', wrap(async (req, res) => {
-  const rooms = await Room.find({
-    type: 'public',
-    members: { $ne: req.uid },
-    name: new RegExp(esc(req.query.q || ''), 'i')
-  }).limit(20);
-  res.json(rooms.map((r) => ({ _id: r.id, name: r.name, count: r.members.length })));
+  const rooms = await Room.find({ type: 'public', members: { $ne: req.uid }, name: search(req.query.q) }).limit(20);
+  res.json(rooms.map(r => ({ _id: r.id, name: r.name, count: r.members.length })));
 }));
 
-api.post('/rooms', wrap(async (req, res) => {
-  const { name, type } = req.body || {};
-  if (!name?.trim() || !['public', 'private'].includes(type)) return bad(res, 'Give the room a name and choose public or private.');
-  const room = await Room.create({ name: name.trim().slice(0, 40), type, code: code(), admin: req.uid, members: [req.uid] });
-  joinSockets(req, [req.uid], room.id);
+api.post('/rooms', limit(40), wrap(async (req, res) => {
+  const name = clean(req.body?.name);
+  const type = req.body?.type;
+  if (!name || name.length > 40 || !['public', 'private'].includes(type)) return bad(res, 'Choose a name and room type.');
+  const code = randomBytes(8).toString('hex').toUpperCase();
+  const room = await Room.create({ name, type, code, admin: req.uid, members: [req.uid] });
+  joinSockets(req.app.get('io'), [req.uid], room.id);
   res.status(201).json(await shape(await room.populate('members', PUB), req.uid));
 }));
 
-api.post('/rooms/join', wrap(async (req, res) => {
-  const { code: c, id } = req.body || {};
-  const room = id
-    ? await Room.findOne({ _id: id, type: 'public' })
-    : await Room.findOne({ code: String(c || '').trim().toUpperCase(), type: { $ne: 'dm' } });
-  if (!room) return bad(res, 'No room found. Check the invite code and try again.', 404);
-  await Room.updateOne({ _id: room._id }, { $addToSet: { members: req.uid } });
-  joinSockets(req, [req.uid], room.id);
+api.post('/rooms/join', invites, perUser, wrap(async (req, res) => {
+  const id = req.body?.id;
+  const code = clean(req.body?.code).toUpperCase();
+  if (id !== undefined ? !validId(id) : !/^[A-Z0-9]{6,16}$/.test(code)) return bad(res, 'Check the room or invite code.');
+  const room = await Room.findOne(id ? { _id: id, type: 'public' } : { code, type: { $ne: 'dm' } });
+  if (!room) return bad(res, 'Room not found. Check your invite.', 404);
+  if (room.members.some(member => String(member) === req.uid)) {
+    return res.json(await shape(await room.populate('members', PUB), req.uid));
+  }
+  if (room.members.length >= 256) return bad(res, 'This room is full.', 409);
+  const self = await User.findById(req.uid);
+  if (!self?.publicKey) return bad(res, 'Set up encryption before joining.', 403);
+  const joined = await Room.updateOne({
+    _id: room._id, members: { $size: room.members.length, $ne: req.uid }, ...(id ? { type: 'public' } : { code })
+  }, { $addToSet: { members: req.uid }, $set: { ['joinedAt.' + req.uid]: new Date().toISOString() } });
+  if (!joined.matchedCount) return bad(res, 'This invite is no longer valid.', 404);
   const fresh = await Room.findById(room._id).populate('members', PUB);
-  announce(req, fresh);
+  if (!fresh) return bad(res, 'Room not found.', 404);
+  const io = req.app.get('io');
+  joinSockets(io, [req.uid], room.id);
+  announce(io, fresh);
   res.json(await shape(fresh, req.uid));
 }));
 
+api.post('/rooms/:id/rotate-invite', limit(20), wrap(async (req, res) => {
+  const roomId = req.params.id;
+  if (!validId(roomId)) return bad(res, 'Invalid room.');
+  const code = randomBytes(8).toString('hex').toUpperCase();
+  const result = await Room.updateOne({ _id: roomId, members: req.uid, admin: req.uid, type: 'private' },
+    { $set: { code } });
+  if (!result.matchedCount) return bad(res, 'Only the room admin can change the invite.', 403);
+  req.app.get('io').to('user:' + req.uid).emit('room:invite', { roomId, code });
+  res.json({ code });
+}));
+
 api.delete('/rooms/:id/leave', wrap(async (req, res) => {
+  if (!validId(req.params.id)) return bad(res, 'Invalid room.');
+  const existing = await Room.findOne({ _id: req.params.id, members: req.uid, type: { $ne: 'dm' } });
+  if (!existing) return bad(res, 'Room not found.', 404);
+  const remaining = existing.members.filter(id => String(id) !== req.uid);
+  const changes = {};
+  if (existing.type === 'private') changes.code = randomBytes(8).toString('hex').toUpperCase();
+  if (String(existing.admin) === req.uid && remaining.length) changes.admin = remaining[0];
   const room = await Room.findOneAndUpdate(
-    { _id: req.params.id, members: req.uid },
-    { $pull: { members: req.uid } },
-    { new: true }
-  ).populate('members', PUB);
+    { _id: existing._id, members: { $all: existing.members, $size: existing.members.length } },
+    { $pull: { members: req.uid }, $set: changes,
+      $unset: { ['reads.' + req.uid]: 1, ['joinedAt.' + req.uid]: 1 } },
+    { returnDocument: 'after' }
+  );
   if (!room) return bad(res, 'Room not found.', 404);
-  req.app.get('io').in(`user:${req.uid}`).socketsLeave(`room:${room.id}`);
+  const io = req.app.get('io');
+  io.in('user:' + req.uid).socketsLeave('room:' + room.id);
+  io.to('user:' + req.uid).emit('room:left', room.id);
   if (!room.members.length) {
-    await Message.deleteMany({ room: room._id });
-    await room.deleteOne();
-  } else announce(req, room);
+    const removed = await Room.deleteOne({ _id: room._id, members: { $size: 0 } });
+    if (removed.deletedCount) await Message.deleteMany({ room: room._id });
+  } else {
+    if (room.type === 'private') {
+      io.to('user:' + room.admin).emit('room:invite', { roomId: room.id, code: room.code });
+    }
+    announce(io, await room.populate('members', PUB));
+  }
   res.json({ ok: true });
 }));
 
 api.get('/rooms/:id/messages', wrap(async (req, res) => {
-  if (!(await Room.exists({ _id: req.params.id, members: req.uid }))) {
+  const room = req.params.id;
+  const membership = validId(room) && await Room.findOne({ _id: room, members: req.uid }).select('joinedAt');
+  if (!membership) {
     return bad(res, 'You are not a member of this room.', 403);
   }
-  const filter = {
-    room: req.params.id,
-    ...(req.query.before && { createdAt: { $lt: new Date(req.query.before) } })
-  };
-  res.json((await withRefs(Message.find(filter).sort({ createdAt: -1 }).limit(40)).lean()).reverse());
+  const filter = { room };
+  const joined = membership.joinedAt?.get(req.uid);
+  if (joined) filter.$and = [{ createdAt: { $gte: new Date(joined) } }];
+  const { before, beforeId } = req.query;
+  if (before !== undefined) {
+    if (typeof before !== 'string' || !Number.isFinite(Date.parse(before)) || (beforeId && !validId(beforeId))) {
+      return bad(res, 'Invalid message cursor.');
+    }
+    const date = new Date(before);
+    if (beforeId) filter.$or = [{ createdAt: { $lt: date } }, { createdAt: date.toISOString(), _id: { $lt: beforeId } }];
+    else filter.createdAt = { $lt: date };
+  }
+  const page = Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(40);
+  const rows = (await withRefs(page, room).lean()).reverse();
+  const output = [];
+  for (const row of rows) output.push(presentMessage(await deliverArchive(row, req.uid)));
+  res.json(output);
 }));

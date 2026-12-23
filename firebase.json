@@ -1,0 +1,10 @@
+{
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Sandesh",
+        "supportEmail": "support@sandesh-chat-kxlp3x.firebaseapp.com"
+      }
+    }
+  }
+}

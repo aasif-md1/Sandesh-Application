@@ -1,50 +1,167 @@
+import { clustered, state } from './cloud.js';
+import { createHistoryRelay } from './sync.js';
 import { Room, Message, User, withRefs } from './models.js';
-import { verify } from './auth.js';
+import { readSession } from './auth.js';
+import { validateEnvelope } from './encryption.js';
+import { validId, presentMessage } from './media.js';
 
-const online = new Map();
+const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
+const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
+  .map(id => io.sockets.sockets.get(id)?.uid).filter(Boolean);
+
+// Share only online user IDs, never sockets' authentication headers.
+const online = members => state().distinct('onlineUser', {
+  onlineUser: { $in: [...new Set(members.map(String))] }, expiresAt: { $gt: new Date() }
+});
+export async function syncPresence(io, id) {
+  const key = 'room:' + id;
+  if (!clustered) return io.to(key).emit('presence:room', [...new Set(occupants(io, key))]);
+  const room = await Room.findById(id).select('members');
+  if (room) io.to(key).emit('presence:room', await online(room.members));
+}
+
 export function attachSockets(io) {
-  io.use((s, next) => {
-    try { s.uid = verify(s.handshake.auth?.token); next(); }
-    catch { next(new Error('unauthorized')); }
+  const attachHistory = createHistoryRelay(io);
+  const usage = new Map();
+  setInterval(() => {
+    for (const [uid, item] of usage) if (Date.now() - item.start > 10000) usage.delete(uid);
+  }, 60000).unref();
+  io.use(async (s, next) => {
+    try {
+      const session = await readSession(s.handshake.headers);
+      if (!session || s.handshake.auth?.uid !== session.uid) return next(new Error('unauthorized'));
+      s.uid = session.uid;
+      s.session = session;
+      next();
+    } catch { next(new Error('unavailable')); }
   });
-  io.on('connection', async (s) => {
-    const uid = s.uid, has = (id) => s.rooms.has(`room:${id}`);
-    s.join(`user:${uid}`);
-    (await Room.find({ members: uid }).select('_id')).forEach((r) => s.join(`room:${r.id}`));
-    online.set(uid, (online.get(uid) || 0) + 1);
-    s.emit('presence:list', [...online.keys()]);
-    if (online.get(uid) === 1) s.broadcast.emit('presence', { uid, online: true });
 
-    s.on('message:send', async ({ roomId, text, image, replyTo } = {}, ack) => {
-      try {
-        text = String(text || '').trim().slice(0, 2000);
-        image = typeof image === 'string' && (image.startsWith('data:image/') || image.startsWith('http://') || image.startsWith('https://')) ? image : undefined;
-        if ((!text && !image) || !has(roomId)) return ack?.({ error: 'Message was not sent.' });
-        const m = await Message.create({ room: roomId, sender: uid, text, image, replyTo: replyTo || undefined });
-        const lastPreview = text || '📷 Photo';
-        await Room.updateOne({ _id: roomId }, { $set: { last: { text: lastPreview, at: m.createdAt, by: uid }, [`reads.${uid}`]: m.createdAt } });
-        io.to(`room:${roomId}`).emit('message:new', await withRefs(Message.findById(m.id)).lean());
-        ack?.({ ok: true });
-      } catch { ack?.({ error: 'Message was not sent.' }); }
-    });
-
-    s.on('message:delete', async ({ messageId } = {}) => {
-      const m = await Message.findOneAndUpdate({ _id: messageId, sender: uid }, { deleted: true, text: '', image: null });
-      if (m) io.to(`room:${m.room}`).emit('message:deleted', { roomId: String(m.room), messageId });
-    });
-
-    s.on('typing', ({ roomId, on } = {}) => has(roomId) && s.to(`room:${roomId}`).emit('typing', { roomId, uid, on: !!on }));
-    s.on('read', async ({ roomId } = {}) => {
-      if (has(roomId)) await Room.updateOne({ _id: roomId }, { $set: { [`reads.${uid}`]: new Date() } });
-    });
-
-    s.on('disconnect', async () => {
-      const n = (online.get(uid) || 1) - 1;
-      if (n > 0) return online.set(uid, n);
-      online.delete(uid);
+  io.on('connection', async s => {
+    const uid = s.uid;
+    const userKey = 'user:' + uid;
+    const ttl = setTimeout(() => s.disconnect(true), s.session.expiresAt - Date.now());
+    s.join(userKey);
+    s.join('session:' + s.session.id);
+    const presenceId = 'online:' + s.id;
+    let heartbeat;
+    async function offline(rooms) {
+      if (clustered) {
+        await state().deleteOne({ _id: presenceId });
+        if ((await online([uid])).length) return;
+      }
       const lastSeen = new Date();
-      await User.updateOne({ _id: uid }, { lastSeen });
-      io.emit('presence', { uid, online: false, lastSeen });
+      if (rooms.length) s.to(rooms).emit('presence', { uid, online: false, lastSeen });
+      User.updateOne({ _id: uid }, { $set: { lastSeen } }).catch(() => console.warn('Presence update failed'));
+    }
+    s.on('disconnecting', () => {
+      clearTimeout(ttl);
+      clearInterval(heartbeat);
+      if (!clustered && io.sockets.adapter.rooms.get(userKey)?.size !== 1) return;
+      offline(roomNames(s)).catch(() => console.warn('Presence cleanup failed'));
+    });
+
+    const has = id => validId(id) && s.connected && s.rooms.has('room:' + id);
+    const member = async id => has(id) && await Room.exists({ _id: id, members: uid });
+    const ready = (async () => {
+      if (clustered) {
+        await state().insertOne({ _id: presenceId, onlineUser: uid, expiresAt: new Date(Date.now() + 75000) });
+        if (!s.connected) return state().deleteOne({ _id: presenceId });
+        heartbeat = setInterval(() => {
+          state().updateOne({ _id: presenceId }, { $set: { expiresAt: new Date(Date.now() + 75000) } })
+            .catch(() => console.warn('Presence refresh failed'));
+        }, 30000);
+        heartbeat.unref();
+      }
+      const rooms = await Room.find({ members: uid }).select(clustered ? '_id members' : '_id');
+      if (!s.connected) return;
+      for (const room of rooms) s.join('room:' + room.id);
+      const names = roomNames(s);
+      const list = clustered ? await online(rooms.flatMap(room => room.members))
+        : [...new Set(names.flatMap(name => occupants(io, name)))];
+      if (!s.connected) return;
+      s.emit('presence:list', list);
+      if (names.length) s.to(names).emit('presence', { uid, online: true });
+    })().catch(() => s.disconnect(true));
+
+    // Share quotas across tabs and reconnects for each signed-in account.
+    function handle(event, fn) {
+      s.on(event, async (payload, callback) => {
+        const ack = typeof callback === 'function' ? callback : () => {};
+        try {
+          let used = usage.get(uid);
+          if (!used || Date.now() - used.start > 10000) {
+            used = { start: Date.now(), actions: 0, chunks: 0, sends: 0, large: 0 };
+            usage.set(uid, used);
+          }
+          if ((event === 'sync:chunk' ? ++used.chunks > 600 : ++used.actions > 100) || (event === 'message:send' &&
+            (++used.sends > 25 || (payload?.ciphertext?.length > 50000 && ++used.large > 4)))) {
+            return ack({ error: 'Please slow down and try again.' });
+          }
+          await ready;
+          if (!s.connected || s.session.expiresAt <= new Date() || !await readSession(s.handshake.headers)) return s.disconnect(true);
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return ack({ error: 'Invalid request.' });
+          const result = await fn(payload);
+          ack(result || { ok: true });
+        } catch (err) {
+          ack({ error: err.photoError ? err.message : 'Could not complete this action. Please try again.' });
+        }
+      });
+    }
+
+    attachHistory(s, handle);
+
+    handle('message:send', async payload => {
+      const { roomId, messageId, ciphertext, replyTo } = payload;
+      if (!has(roomId) || !validId(messageId) || typeof ciphertext !== 'string') {
+        return { error: 'An encrypted message is required.' };
+      }
+      const room = await Room.findOne({ _id: roomId, members: uid }).populate('members', 'publicKey devices');
+      if (!room || !await validateEnvelope(uid, room, payload)) {
+        return { error: 'Could not verify the message or recipients. Refresh the chat and try again.' };
+      }
+      if (replyTo != null) {
+        const reply = await Message.findById(replyTo);
+        const joined = room.joinedAt?.get(uid);
+        if (!reply || reply.deleted || String(reply.room) !== roomId ||
+            (joined && new Date(reply.createdAt) < new Date(joined))) {
+          return { error: 'Original message unavailable.' };
+        }
+      }
+      if (!has(roomId)) return { error: 'Chat unavailable.' };
+      const m = await Message.create({ _id: messageId, room: roomId, sender: uid, ciphertext, ratchet: payload.ratchet, replyTo: replyTo || undefined });
+      const last = { messageId, text: 'Encrypted message', at: m.createdAt, by: uid };
+      const members = room.members.map(m => String(m._id));
+      const result = await Room.updateOne({ _id: roomId, members: { $all: members, $size: members.length } },
+        { $set: { last, ['reads.' + uid]: m.createdAt } });
+      if (!result.matchedCount) {
+        await Message.deleteMany({ _id: m.id, room: roomId });
+        return { error: 'Chat unavailable.' };
+      }
+      const data = await withRefs(Message.findById(m.id), roomId).lean();
+      if (data) io.to('room:' + roomId).emit('message:new', presentMessage(data));
+    });
+
+    handle('message:delete', async ({ messageId }) => {
+      const m = validId(messageId) && await Message.findById(messageId);
+      const roomId = String(m?.room);
+      if (!m || String(m.sender) !== uid || !await member(roomId)) return { error: 'Cannot delete this message.' };
+      await Message.findOneAndUpdate({ _id: messageId, sender: uid, room: roomId },
+        { $set: { deleted: true, text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
+      const last = { messageId, text: 'Message deleted', at: m.createdAt, by: uid };
+      const result = await Room.updateOne({ _id: roomId, $or: [
+        { 'last.messageId': messageId }, { 'last.by': uid, 'last.at': new Date(m.createdAt).toISOString() }
+      ] }, { $set: { last } });
+      io.to('room:' + roomId).emit('message:deleted', { roomId, messageId, last: result.matchedCount ? last : undefined });
+    });
+
+    handle('typing', async ({ roomId, on }) => {
+      if (typeof on === 'boolean' && await member(roomId)) s.to('room:' + roomId).emit('typing', { roomId, uid, on });
+    });
+    handle('read', async ({ roomId }) => {
+      if (await member(roomId)) {
+        await Room.updateOne({ _id: roomId, members: uid }, { $set: { ['reads.' + uid]: new Date().toISOString() } });
+        s.to(userKey).emit('room:read', roomId);
+      }
     });
   });
 }

@@ -4,53 +4,40 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DB_FILE = path.join(__dirname, '..', 'data', 'store.json');
+let DB_FILE;
+let store;
 
-let store = {
-  users: [],
-  rooms: [],
-  messages: []
-};
-
-// Load existing data
-try {
-  if (fs.existsSync(DB_FILE)) {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
-    store = JSON.parse(raw);
+export function loadLocalStore() {
+  DB_FILE = process.env.LOCAL_STORE_PATH || path.join(__dirname, '..', 'data', 'store.json');
+  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+  store = fs.existsSync(DB_FILE)
+    ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8'))
+    : { users: [], rooms: [], messages: [] };
+  if (!['users', 'rooms', 'messages'].every(key => Array.isArray(store[key]))) {
+    throw new Error('Invalid local store');
   }
-} catch (err) {
-  console.warn('Failed to load store.json, starting with empty store:', err.message);
 }
 
-// Generate unique 6-digit user code
-export function generateUniqueUserCode() {
-  let code = '';
-  let attempts = 0;
-  do {
-    code = String(Math.floor(100000 + Math.random() * 900000));
-    attempts++;
-  } while (store.users.some(u => u.userCode === code) && attempts < 100);
-  return code;
-}
-
-// Ensure all existing users have a unique code
-store.users.forEach(u => {
-  if (!u.userCode) {
-    u.userCode = generateUniqueUserCode();
-  }
-});
-
-let saveTimer = null;
 function persist() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    try {
-      fs.writeFileSync(DB_FILE, JSON.stringify(store, null, 2), 'utf-8');
-    } catch (e) {
-      console.error('Error saving store.json:', e.message);
-    }
-  }, 100);
+  // Single-process development store. Never truncate the last good copy.
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(store), { mode: 0o600, flush: true });
+  fs.renameSync(tmp, DB_FILE);
+}
+
+export function reserveLocalCode(code) {
+  const issued = store.issuedCodes ??= [];
+  if (issued.includes(code) || store.users.some(u => u.userCode === code)) return false;
+  issued.push(code);
+  persist();
+  return true;
+}
+
+function uniqueUser(item) {
+  if (store.users.some(u => u._id !== item._id && ['username', 'email', 'userCode', 'googleSubject', 'gmailKey', 'encryptionId']
+    .some(key => item[key] && item[key] === u[key]))) {
+    throw Object.assign(new Error('Duplicate account'), { code: 11000 });
+  }
 }
 
 function idGen() {
@@ -67,22 +54,25 @@ function matches(doc, filter = {}) {
       if (!Array.isArray(val) || !val.every(sub => matches(doc, sub))) return false;
       continue;
     }
-    const docVal = doc[key];
+    const docVal = key.split('.').reduce((v, part) => v?.[part], doc);
     if (val instanceof RegExp) {
       if (!val.test(String(docVal || ''))) return false;
       continue;
     }
     if (val && typeof val === 'object' && !Array.isArray(val)) {
+      if (!Object.keys(val).length || Object.keys(val).some(k => !['$exists', '$ne', '$gte', '$gt', '$lt', '$all', '$size'].includes(k))) return false;
+      if ('$exists' in val && (docVal !== undefined) !== val.$exists) return false;
       if ('$ne' in val) {
         if (Array.isArray(docVal)) {
           if (docVal.map(String).includes(String(val.$ne))) return false;
         } else if (String(docVal) === String(val.$ne)) return false;
       }
+      if ('$gte' in val && !(new Date(docVal) >= new Date(val.$gte))) return false;
       if ('$gt' in val) {
         if (new Date(docVal).getTime() <= new Date(val.$gt).getTime()) return false;
       }
       if ('$lt' in val) {
-        if (new Date(docVal).getTime() >= new Date(val.$lt).getTime()) return false;
+        if (key === '_id' ? docVal >= val.$lt : new Date(docVal) >= new Date(val.$lt)) return false;
       }
       if ('$all' in val) {
         if (!Array.isArray(docVal)) return false;
@@ -117,12 +107,17 @@ class UserDoc {
   constructor(data) {
     Object.assign(this, data);
     this.id = String(this._id);
+    Object.defineProperty(this, 'initial', { value: { ...data } });
   }
   async save() {
     this.updatedAt = new Date().toISOString();
     const idx = store.users.findIndex(u => String(u._id) === String(this._id));
     if (idx !== -1) {
-      store.users[idx] = { ...this };
+      const changes = Object.fromEntries(Object.entries(this).filter(([k, v]) => this.initial[k] !== v));
+      const updated = { ...store.users[idx], ...changes };
+      uniqueUser(updated);
+      store.users[idx] = updated;
+      Object.assign(this, updated);
       persist();
     }
     return this;
@@ -133,6 +128,7 @@ class RoomDoc {
   constructor(data) {
     Object.assign(this, data);
     this.id = String(this._id);
+    this.joinedAt = new Map(Object.entries(data.joinedAt || {}));
     if (!this.reads) this.reads = {};
     if (this.reads && !(this.reads instanceof Map)) {
       const orig = this.reads;
@@ -166,17 +162,16 @@ class MessageDoc {
 function populateMessage(msg) {
   const clone = { ...msg };
   const sender = store.users.find(u => String(u._id) === String(msg.sender?._id || msg.sender));
-  if (sender) clone.sender = projectFields(sender, 'name username color avatar userCode');
+  if (sender) clone.sender = projectFields(sender, 'name username color avatar publicKey');
   if (msg.replyTo) {
     const rep = store.messages.find(m => String(m._id) === String(msg.replyTo?._id || msg.replyTo));
-    if (rep) {
+    clone.replyTo = null;
+    if (rep && rep.room === msg.room) {
       const repSender = store.users.find(u => String(u._id) === String(rep.sender?._id || rep.sender));
       clone.replyTo = {
         _id: rep._id,
-        text: rep.text,
-        image: rep.image,
         deleted: rep.deleted,
-        sender: repSender ? { name: repSender.name, avatar: repSender.avatar } : null
+        sender: repSender ? { name: repSender.name } : null
       };
     }
   }
@@ -205,8 +200,9 @@ export const LocalUser = {
   async create(data) {
     const _id = idGen();
     const now = new Date().toISOString();
-    const userCode = data.userCode || generateUniqueUserCode();
+    const userCode = data.userCode;
     const item = { _id, id: _id, avatar: '', bio: '', ...data, userCode, createdAt: now, updatedAt: now };
+    uniqueUser(item);
     store.users.push(item);
     persist();
     return new UserDoc(item);
@@ -230,8 +226,10 @@ export const LocalUser = {
   async updateOne(filter, update) {
     const doc = store.users.find(u => matches(u, filter));
     if (!doc) return { matchedCount: 0, modifiedCount: 0 };
+    if (update.$set) uniqueUser({ ...doc, ...update.$set });
     if (update.$set) Object.assign(doc, update.$set);
-    else Object.assign(doc, update);
+    else if (!update.$unset) Object.assign(doc, update);
+    for (const field of Object.keys(update.$unset || {})) delete doc[field];
     doc.updatedAt = new Date().toISOString();
     persist();
     return { matchedCount: 1, modifiedCount: 1 };
@@ -239,6 +237,13 @@ export const LocalUser = {
 };
 
 export const LocalRoom = {
+  async deleteOne(filter) {
+    const index = store.rooms.findIndex(room => matches(room, filter));
+    if (index < 0) return { deletedCount: 0 };
+    store.rooms.splice(index, 1);
+    persist();
+    return { deletedCount: 1 };
+  },
   findOne(filter) {
     const raw = store.rooms.find(r => matches(r, filter));
     let popField = null;
@@ -279,6 +284,9 @@ export const LocalRoom = {
     const _id = idGen();
     const now = new Date().toISOString();
     const item = { _id, id: _id, ...data, reads: {}, createdAt: now, updatedAt: now };
+    if (store.rooms.some(r => (data.dmKey && r.dmKey === data.dmKey) || (data.code && r.code === data.code))) {
+      throw Object.assign(new Error('Duplicate room'), { code: 11000 });
+    }
     store.rooms.push(item);
     persist();
     return new RoomDoc(item);
@@ -317,6 +325,9 @@ export const LocalRoom = {
   async updateOne(filter, update) {
     const doc = store.rooms.find(r => matches(r, filter));
     if (!doc) return { matchedCount: 0, modifiedCount: 0 };
+    if (update.$set?.code && store.rooms.some(r => r.code === update.$set.code)) {
+      throw Object.assign(new Error('Duplicate invite'), { code: 11000 });
+    }
     if (update.$addToSet) {
       for (const [k, v] of Object.entries(update.$addToSet)) {
         if (!Array.isArray(doc[k])) doc[k] = [];
@@ -325,10 +336,10 @@ export const LocalRoom = {
     }
     if (update.$set) {
       for (const [k, v] of Object.entries(update.$set)) {
-        if (k.startsWith('reads.')) {
-          const uid = k.split('.')[1];
-          if (!doc.reads) doc.reads = {};
-          doc.reads[uid] = v;
+        if (k.startsWith('reads.') || k.startsWith('joinedAt.')) {
+          const [field, uid] = k.split('.');
+          doc[field] ??= {};
+          doc[field][uid] = v;
         } else {
           doc[k] = v;
         }
@@ -341,6 +352,13 @@ export const LocalRoom = {
   async findOneAndUpdate(filter, update, opts = {}) {
     const doc = store.rooms.find(r => matches(r, filter));
     if (!doc) return null;
+    if (update.$set) Object.assign(doc, update.$set);
+    if (update.$unset) {
+      for (const k of Object.keys(update.$unset)) {
+        const [field, uid] = k.split('.');
+        if (field === 'reads' || field === 'joinedAt') delete doc[field]?.[uid];
+      }
+    }
     if (update.$pull) {
       for (const [k, v] of Object.entries(update.$pull)) {
         if (Array.isArray(doc[k])) {
@@ -363,7 +381,8 @@ export const LocalMessage = {
     return store.messages.filter(m => matches(m, filter)).length;
   },
   async create(data) {
-    const _id = idGen();
+    const _id = data._id;
+    if (store.messages.some(m => m._id === _id)) throw Object.assign(new Error('Duplicate message'), { code: 11000 });
     const now = new Date().toISOString();
     const item = { _id, id: _id, ...data, deleted: false, createdAt: now, updatedAt: now };
     store.messages.push(item);
@@ -396,7 +415,7 @@ export const LocalMessage = {
           then(resolve) {
             let res = [...list];
             if (sortOpt && sortOpt.createdAt === -1) {
-              res.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+              res.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt) || b._id.localeCompare(a._id));
             }
             if (lim !== null) res = res.slice(0, lim);
             resolve(res.map(populateMessage));
@@ -406,7 +425,7 @@ export const LocalMessage = {
       then(resolve) {
         let res = [...list];
         if (sortOpt && sortOpt.createdAt === -1) {
-          res.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          res.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt) || b._id.localeCompare(a._id));
         }
         if (lim !== null) res = res.slice(0, lim);
         resolve(res.map(populateMessage));

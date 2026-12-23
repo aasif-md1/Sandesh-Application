@@ -1,4 +1,9 @@
 node_modules
+.vercel
+.sandesh-deploy
 dist
-.env
 *.zip
+/server/data/
+*.log
+.env*
+!.env.example

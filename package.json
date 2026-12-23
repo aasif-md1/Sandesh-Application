@@ -1,4 +1,15 @@
-{ "name": "sandesh", "private": true, "scripts": {
-  "install:all": "npm install && npm --prefix server install && npm --prefix client install",
-  "dev": "concurrently -n api,web -c magenta,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"" },
-  "devDependencies": { "concurrently": "^9.0.0" } }
+{
+  "name": "sandesh",
+  "private": true,
+  "scripts": {
+    "setup:mail:web": "node server/scripts/setup-mail-web.js",
+    "setup:mail": "node server/scripts/setup-mail.js",
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n api,web -c magenta,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "test": "node --test client/test/wallpaper.test.js client/test/login.test.js && npm --prefix server test",
+    "build": "npm --prefix client run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}

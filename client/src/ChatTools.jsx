@@ -1,0 +1,107 @@
+import { useState } from 'react';
+import { format } from 'date-fns';
+import {
+  Archive, ArchiveRestore, Bell, BellOff, Pin, PinOff, Mail, MailOpen, Star, StarOff,
+  Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
+  Image as Photo, Link2, Mic, Loader2, X
+} from 'lucide-react';
+import { Modal, Avatar, copyText } from './ui.jsx';
+import { parts, preview } from './inbox.js';
+
+const DateLabel = ({ date }) => <small>{format(new Date(date), 'd MMM · HH:mm')}</small>;
+const Outbound = ({ part, children }) => <a href={part.href} target="_blank"
+  rel="noopener noreferrer nofollow" referrerPolicy="no-referrer" title={part.host}>{children}</a>;
+
+export function RichText({ text }) {
+  return <span className="txt" dir="auto">{parts(text).map((p, i) =>
+    p.href ? <Outbound key={i} part={p}>{p.text}</Outbound> : p.text)}</span>;
+}
+
+export function ChatOptions({ title, flags, unread, change, close, mark, open }) {
+  const options = [
+    [flags.pinned ? PinOff : Pin, flags.pinned ? 'Unpin chat' : 'Pin to top', () => change({ pinned: !flags.pinned })],
+    [flags.muted ? Bell : BellOff, flags.muted ? 'Unmute notifications' : 'Mute notifications', () => change({ muted: !flags.muted })],
+    [unread ? MailOpen : Mail, unread ? 'Mark as read' : 'Mark as unread', mark],
+    [flags.archived ? ArchiveRestore : Archive, flags.archived ? 'Move to chats' : 'Archive chat', () => change({ archived: !flags.archived })]
+  ];
+  return <Modal title={title} onClose={close}>
+    <div className="action-list">
+      <button onClick={open}><BookOpen />Open conversation</button>
+      {options.map(([Icon, label, act]) => <button key={label} onClick={act}><Icon />{label}</button>)}
+    </div>
+    <p className="tool-note">These choices stay on this browser. Archived chats stay in Archive until you move them back.</p>
+  </Modal>;
+}
+
+export function MessageOptions({ message, mine, starred, onStar, close, reply, forward, erase, notify }) {
+  return <Modal title="Message" onClose={close}>
+    <div className="snippet">
+      <b>{mine ? 'You' : message.sender.name}</b> <DateLabel date={message.createdAt} />
+      <p dir="auto">{preview(message)}</p>
+    </div>
+    <div className="action-list">
+      <button onClick={reply}><CornerUpLeft />Reply</button>
+      {message.text && <button onClick={async () => { if (await copyText(message.text, notify)) close(); }}><Copy />Copy text</button>}
+      <button onClick={onStar}>{starred ? <StarOff /> : <Star />}{starred ? 'Remove star' : 'Star message'}</button>
+      <button onClick={forward}><Forward />Forward…</button>
+      {mine && <button className="destructive" onClick={erase}><Trash2 />Delete for everyone</button>}
+    </div>
+  </Modal>;
+}
+
+export function ForwardPicker({ close, rooms, getView, choose, drafts, sending }) {
+  const [q, setQ] = useState('');
+  const list = rooms.filter(r => getView(r).title.toLowerCase().includes(q.trim().toLowerCase()));
+  return <Modal title="Forward to" onClose={close}>
+    <label className="search tool-search"><Search size={17} /><input autoFocus aria-label="Find destination"
+      value={q} onChange={e => setQ(e.target.value)} placeholder="Find a chat" /></label>
+    <p className="tool-note">Review the message in the new chat before sending. Finish existing drafts first.</p>
+    <div className="plist">{list.map(room => {
+      const { title, color, avatar } = getView(room);
+      const draft = drafts[room._id];
+      const busy = !!(draft?.text || draft?.image || draft?.voice || sending[room._id]);
+      return <button key={room._id} disabled={busy} onClick={() => choose(room)}>
+        <Avatar name={title} color={color} avatar={avatar} size={40} />
+        <span><b>{title}</b><small>{busy ? 'Draft in progress' : room.type === 'public' ? 'Public room · anyone can join' : room.type === 'dm' ? 'Direct chat' : 'Private room'}</small></span>
+        <ChevronRight className="end-icon" size={16} />
+      </button>;
+    })}{!list.length && <p className="none">No matching chats.</p>}</div>
+  </Modal>;
+}
+
+const tabs = [['Starred', Star], ['Photos', Photo], ['Links', Link2], ['Voice', Mic]];
+export function Library({ close, rows, stars, jump, viewImage, more, loadMore, paging }) {
+  const [tab, setTab] = useState('Starred');
+  const [query, setQuery] = useState('');
+  const loaded = rows.filter(m => !m.deleted && !m.inaccessible);
+  const list = loaded.filter(m => {
+    if (![m.sender.name, m.text].some(v => v?.toLowerCase().includes(query.trim().toLowerCase()))) return false;
+    return tab === 'Starred' ? stars.includes(m._id) : tab === 'Photos' ? m.image
+      : tab === 'Voice' ? m.voice : parts(m.text).some(part => part.href);
+  }).reverse();
+  const missing = tab === 'Starred' && more && stars.some(id => !loaded.some(m => m._id === id));
+  return <Modal title="Shared & starred" onClose={close}>
+    <div className="library-tabs">{tabs.map(([label, Icon]) =>
+      <button key={label} aria-pressed={tab === label} onClick={() => setTab(label)}><Icon size={17} />{label}</button>)}</div>
+    <label className="search tool-search"><Search size={17} />
+      <input placeholder="Find by text or sender" aria-label="Filter shared items" value={query} onChange={e => setQuery(e.target.value)} />
+      {query && <button onClick={() => setQuery('')} aria-label="Clear filter"><X size={16} /></button>}
+    </label>
+    {tab === 'Starred' && <p className="tool-note">Stars are private to this browser.</p>}
+    <div className={tab === 'Photos' ? 'media-grid' : 'library-list'}>
+      {list.map(m => tab === 'Photos' ? <button key={m._id} onClick={() => viewImage(m.image)}>
+        <img loading="lazy" src={m.image} alt={'Photo from ' + m.sender.name} /></button>
+        : <section key={m._id}>
+          <button onClick={() => jump(m._id)}>
+            <b>{m.sender.name}</b> <DateLabel date={m.createdAt} />
+            <p dir="auto">{preview(m)}</p>
+          </button>
+          {tab === 'Links' && parts(m.text).filter(p => p.href).map((p, i) =>
+            <Outbound key={i} part={p}>{p.host} <ArrowUpRight size={14} /></Outbound>)}
+        </section>)}
+    </div>
+    {!list.length && <p className="none">{query ? 'No matches.' : tab === 'Starred' ? 'Star a message from its menu to find it here.' : 'No ' + tab.toLowerCase() + ' in the loaded messages.'}</p>}
+    {more && <button className="cta slim outline-btn" disabled={paging} onClick={loadMore}>
+      {paging && <Loader2 className="spin" size={16} />}{missing ? 'Look for earlier stars' : 'Load earlier messages'}</button>}
+  </Modal>;
+}

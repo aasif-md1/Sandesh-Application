@@ -1,326 +1,243 @@
-import { useState, useEffect, useRef } from 'react';
-import { Mail, Lock, User, AtSign, Eye, EyeOff, Loader2, Camera, ShieldCheck, Sparkles, CheckCircle2 } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, EyeOff, ArrowLeft } from 'lucide-react';
+import { get } from 'idb-keyval';
 import { api, errMsg } from './api.js';
-import { Logo, Avatar, GoogleIcon } from './ui.jsx';
+import { Logo } from './ui.jsx';
+import Landscape from './Landscape.jsx';
 
-export default function Auth({ onAuth }) {
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
-  const [f, setF] = useState({ name: '', username: '', email: '', login: '', password: '', avatar: '' });
-  const [show, setShow] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const [googleModal, setGoogleModal] = useState(false);
-  const [gmailInput, setGmailInput] = useState('');
-  const [gNameInput, setGNameInput] = useState('');
-  const fileInputRef = useRef();
+import CodeForm from './CodeForm.jsx';
+import './signin.css';
+import { EmailCodeError } from './clerkFlow.js';
 
-  // Load Google GIS script if available
+const ClerkEmail = lazy(() => import('./ClerkEmail.jsx'));
+const errorText = e => e instanceof EmailCodeError ? e.message : errMsg(e);
+const valid = /^[a-z0-9_]{3,20}$/;
+export function LoginStatus({ failed = false, onSignIn }) {
+  return <main className="boot" role="status"><Logo size={48}/>
+    {failed ? <>Could not load sign-in.<button className="cta" onClick={() => location.reload()}>Try again</button></> : 'Opening Sandesh…'}
+    {onSignIn && <button type="button" className="text-btn" onClick={onSignIn}>Sign in with a password</button>}
+  </main>;
+}
+
+export default function Auth({ onAuth, forgot }) {
+  const [config, setConfig] = useState(null);
+  const [mode, setMode] = useState(forgot ? 'reset' : new URLSearchParams(location.search).has('signin') ? 'password' : null);
   useEffect(() => {
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    document.body.appendChild(script);
-    return () => {
-      if (document.body.contains(script)) document.body.removeChild(script);
-    };
+    const controller = new AbortController();
+    Promise.all([api.get('/config', { signal: controller.signal }), get('sandesh:browser-id:v1').catch(() => null)])
+      .then(([{ data }, known]) => {
+        if (controller.signal.aborted) return;
+        setMode(current => current || (known ? 'password' : 'create'));
+        setConfig(data);
+      })
+      .catch(() => { if (!controller.signal.aborted) setConfig({ failed: true }); });
+    return () => controller.abort();
   }, []);
+  if (mode === 'password') return <AuthForm mode={mode} setMode={setMode} onAuth={onAuth}/>;
+  if (!config || config.failed) return <LoginStatus failed={config?.failed}/>;
+  const props = { mode, setMode, onAuth };
+  if (!config.clerkPublishableKey) return <AuthForm {...props}/>;
+  const fallback = <LoginStatus onSignIn={() => setMode('password')}/>;
+  return <Suspense fallback={fallback}>
+    <ClerkEmail publishableKey={config.clerkPublishableKey} {...props}/>
+  </Suspense>;
+}
 
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+export function AuthForm({ onAuth, provider, mode, setMode }) {
+  const [username, setUsername] = useState('');
+  const [held, setHeld] = useState(null);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [delivery, setDelivery] = useState(null);
+  const [legacy, setLegacy] = useState(false);
+  const [err, setErr] = useState('');
+  const [retry, setRetry] = useState(0);
+  const create = mode === 'create';
+  const passwordLogin = mode === 'password';
+  const recovery = mode === 'reset';
+  const link = mode === 'link';
+  const reserved = held?.username === username ? held : null;
 
-  const handleAvatarUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setErr('Profile image must be under 5MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => setF((prev) => ({ ...prev, avatar: reader.result }));
-    reader.readAsDataURL(file);
-  };
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setErr('');
-    try {
-      const endpoint = mode === 'login' ? '/auth/login' : '/auth/register';
-      const payload = mode === 'login' ? { login: f.login, password: f.password } : f;
-      const { data } = await api.post(endpoint, payload);
-      onAuth(data.token, data.user);
-    } catch (x) {
-      setErr(errMsg(x));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // Real Google Sign-in handler
-  const handleGoogleSignIn = async () => {
-    setErr('');
-    // Try Google Identity Services
-    if (window.google?.accounts?.id) {
+  useEffect(() => {
+    if (!create || !valid.test(username) || delivery) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
       try {
-        window.google.accounts.id.initialize({
-          client_id: 'sandesh-chat-client-id.apps.googleusercontent.com',
-          callback: async (response) => {
-            if (response.credential) {
-              setBusy(true);
-              try {
-                const { data } = await api.post('/auth/google', { credential: response.credential });
-                onAuth(data.token, data.user);
-              } catch (ex) {
-                setErr(errMsg(ex));
-              } finally {
-                setBusy(false);
-              }
-            }
-          }
-        });
-        window.google.accounts.id.prompt((notification) => {
-          if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-            setGoogleModal(true);
-          }
-        });
-        return;
+        const { data } = await api.post('/auth/chat-code', { username }, { signal: controller.signal });
+        if (!controller.signal.aborted) setHeld({ username, ...data });
       } catch (e) {
-        // Fallback to direct Gmail sign-in dialog
+        if (!controller.signal.aborted) setHeld({ username, error: errMsg(e) });
       }
-    }
-    setGoogleModal(true);
-  };
+    }, 600);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [username, create, delivery, retry]);
 
-  const submitGoogleDirect = async (e) => {
-    e.preventDefault();
-    if (!gmailInput.trim() || !gmailInput.includes('@')) {
-      setErr('Please enter a valid Gmail address.');
-      return;
-    }
+  function reset(next) {
+    setMode(next);
+    setPassword('');
+    setVisible(false);
+    setDelivery(null);
+    setLegacy(false);
+    setHeld(null);
+    setErr('');
+  }
+
+  async function signIn() {
+    if (busy) return;
     setBusy(true);
     setErr('');
     try {
-      const email = gmailInput.toLowerCase().trim();
-      const name = gNameInput.trim() || email.split('@')[0].replace(/[._]/g, ' ');
-      // Generate clean Google dicebear avatar or real avatar
-      const picture = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name)}&backgroundColor=059669,10b981,0ea5e9`;
-      const { data } = await api.post('/auth/google', { email, name, picture });
-      onAuth(data.token, data.user);
-    } catch (x) {
-      setErr(errMsg(x));
-    } finally {
-      setBusy(false);
-      setGoogleModal(false);
-    }
-  };
+      const { passwordProof } = await import('./vault.js');
+      const proof = await passwordProof(username, password);
+      const { data } = await api.post('/auth/browser', proof);
+      onAuth(data.user, password);
+    } catch (e) {
+      setErr(e.isAxiosError ? errMsg(e) : 'Check your username and password. On a new browser, sign in with a Gmail code first.');
+    } finally { setBusy(false); }
+  }
 
-  const field = (icon, k, ph, type = 'text') => (
-    <label className="field">
-      {icon}
-      <input
-        value={f[k]}
-        onChange={set(k)}
-        placeholder={ph}
-        type={type}
-        required
-        autoComplete={k === 'password' ? (mode === 'login' ? 'current-password' : 'new-password') : 'on'}
-      />
-      {k === 'password' && (
-        <button
-          type="button"
-          className="ib sm"
-          onClick={() => setShow(!show)}
-          aria-label="Show password"
-        >
-          {show ? <EyeOff size={18} strokeWidth={1.6} /> : <Eye size={18} strokeWidth={1.6} />}
-        </button>
-      )}
-    </label>
-  );
+  async function send(resend = false) {
+    if (busy) return;
+    setErr('');
+    setBusy(true);
+    try {
+      const browser = recovery && !resend ? await (await import('./vault.js')).browserId() : undefined;
+      const { data } = await api.post(resend ? '/auth/otp/resend' : '/auth/otp/send',
+        resend ? {} : { email, username, mode, browser, reservation: reserved?.reservation }, { timeout: 45000 });
+      const now = Date.now();
+      if (data.provider === 'clerk') {
+        if (!provider) throw new EmailCodeError('Reload Sandesh to continue.');
+        await provider.send(email, resend);
+      }
+      setDelivery({ expires: now + data.expiresIn * 1000, retry: now + data.retryAfter * 1000 });
+      setVisible(false);
+    } catch (e) {
+      const status = e.response?.status;
+      if (resend && ([410, 503].includes(status) || !e.isAxiosError)) {
+        setDelivery(null);
+        setHeld(null);
+      }
+      if (resend && status === 429) {
+        const delay = Number(e.response.headers['retry-after']) || 60;
+        setDelivery(current => ({ ...current, retry: Date.now() + delay * 1000 }));
+      }
+      if (!resend && (status === 410 || !e.isAxiosError)) { setHeld(null); setRetry(i => i + 1); }
+      setErr(errorText(e));
+    } finally { setBusy(false); }
+  }
 
-  return (
-    <main className="auth">
-      <section className="brand">
-        <div className="wordmark">
-          <Logo size={46} />
-          <span>Sandesh</span>
-        </div>
-        <h1>
-          Private messaging,<br />
-          redefined with privacy.
-        </h1>
-        <p>
-          End-to-end privacy with unique <b>WhatsApp-style Secret Codes</b>. Nobody can message you without your username and code.
-        </p>
+  async function verify(fields) {
+    if (busy) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const proof = provider && !legacy ? await provider.verify(fields.otp) : fields;
+      const { data } = await api.post(legacy ? '/auth/otp/link' : '/auth/otp/verify', proof);
+      if (data.needsLegacyPassword) return setLegacy(true);
+      onAuth(data.user, create ? password : recovery ? { reset: true, wrappedRecovery: data.wrappedRecovery } : undefined);
+    } catch (e) {
+      if ([410, 404, 409].includes(e.response?.status)) reset(mode);
+      setErr(errorText(e));
+    } finally { setBusy(false); }
+  }
 
-        <div className="demo" aria-hidden="true">
-          <div className="d-privacy-badge">
-            <ShieldCheck size={16} />
-            <span>WhatsApp Privacy Feature Active</span>
-          </div>
-          <div className="d-row">
-            <Avatar name="Aasif" color={0} size={36} />
-            <div className="d-b in">
-              <span className="d-meta">@aasif • Code #722553</span>
-              Connected securely via Secret Code! 🚀
-            </div>
-          </div>
-          <div className="d-row me">
-            <div className="d-b out">Real-time photos & chat delivered instantly!</div>
-          </div>
-          <div className="d-row">
-            <Avatar name="Sandesh" color={2} size={36} />
-            <div className="d-b in">
-              Typing<span className="td"><i /><i /><i /></span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="formwrap">
-        <div className="authcard">
-          <header className="authcard-head">
-            <h2>{mode === 'login' ? 'Welcome back' : 'Create account'}</h2>
-            <p className="muted">
-              {mode === 'login'
-                ? 'Sign in to access your private encrypted chats.'
-                : 'Get your unique @username and Secret Code.'}
-            </p>
+  return <AuthShell verifying={delivery && !legacy}>
+        {(!delivery && (link || recovery || mode === 'login') || legacy) && <button className="otp-back" disabled={busy} onClick={() => reset('password')}>
+          <ArrowLeft size={17}/>Back to sign in
+        </button>}
+        {legacy ? <>
+          <header className="authcard-head"><h2>Link your account</h2>
+            <p>Gmail verified. Confirm your old Sandesh password once to keep your chats. This replaces your previous sign-in.</p>
           </header>
-
-          {/* Real Google / Gmail Sign In Button */}
-          <button
-            type="button"
-            className="google-btn"
-            onClick={handleGoogleSignIn}
-            disabled={busy}
-          >
-            <GoogleIcon size={20} />
-            <span>Continue with Google</span>
-          </button>
-
-          <div className="divider">
-            <span>or sign in with credentials</span>
-          </div>
-
-          <div className="seg">
-            <button
-              type="button"
-              className={mode === 'login' ? 'on' : ''}
-              onClick={() => { setMode('login'); setErr(''); }}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              className={mode === 'register' ? 'on' : ''}
-              onClick={() => { setMode('register'); setErr(''); }}
-            >
-              Sign up
-            </button>
-          </div>
-
-          <form onSubmit={submit} className="auth-form-fields">
-            {mode === 'register' && (
-              <>
-                {/* Profile Picture Upload */}
-                <div className="avatar-picker-wrap">
-                  <div className="avatar-picker-preview" onClick={() => fileInputRef.current?.click()}>
-                    <Avatar name={f.name || 'User'} color={0} size={64} avatar={f.avatar} />
-                    <div className="avatar-picker-overlay">
-                      <Camera size={20} />
-                    </div>
-                  </div>
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    onChange={handleAvatarUpload}
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                  />
-                  <div className="avatar-picker-text">
-                    <b>Set Profile Picture</b>
-                    <small>Click to upload your photo</small>
-                  </div>
-                </div>
-
-                {field(<User size={18} strokeWidth={1.6} />, 'name', 'Full name')}
-                {field(<AtSign size={18} strokeWidth={1.6} />, 'username', 'Username (unique, e.g. aasif)')}
-                {field(<Mail size={18} strokeWidth={1.6} />, 'email', 'Real Gmail / Email', 'email')}
-              </>
-            )}
-
-            {mode === 'login' && field(<Mail size={18} strokeWidth={1.6} />, 'login', 'Username or Gmail address')}
-            {field(<Lock size={18} strokeWidth={1.6} />, 'password', 'Password', show ? 'text' : 'password')}
-
-            {err && <div className="err" role="alert">{err}</div>}
-
-            <button className="cta" disabled={busy}>
-              {busy ? (
-                <Loader2 size={18} className="spin" />
-              ) : mode === 'login' ? (
-                'Sign in'
-              ) : (
-                'Create account & get Secret Code'
-              )}
+          <form onSubmit={e => { e.preventDefault(); verify({ legacyPassword: e.currentTarget.elements.old.value }); }}>
+            <label className="lbl">Old Sandesh password
+              <input className="inp" name="old" type="password" autoComplete="current-password" required maxLength={72}/>
+            </label>
+            {err && <p role="alert" className="err">{err}</p>}
+            <button className="cta" disabled={busy}>Link account</button>
+          </form>
+        </> : delivery ? <CodeForm key={delivery.expires} email={email} delivery={delivery} onResend={() => send(true)}
+          onVerify={verify} busy={busy} error={err} clearError={() => setErr('')}
+          onEdit={() => reset(mode)} recovery={recovery}/> : <>
+          <header className="authcard-head">
+            <h2>{create ? 'Create your account' : link ? 'Link old account' : recovery ? 'Reset password' : passwordLogin ? 'Welcome back' : 'Sign in with Gmail'}</h2>
+            <p>{link ? 'Use your original Sandesh username and verify your Gmail.' : recovery ? 'Enter your registered Gmail to verify your account and set a new password on this browser.' : passwordLogin ? 'Use the password you set on this browser.' : 'We’ll send a 6-digit code to your Gmail address.'}</p>
+          </header>
+          <form onSubmit={e => { e.preventDefault(); passwordLogin ? signIn() : send(); }}>
+            {(create || link || passwordLogin) && <div className="auth-input">
+              <label htmlFor="username">Username</label>
+              <div className="field">
+                <UserRound size={18} aria-hidden="true"/>
+                <input id="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required
+                  minLength={3} maxLength={20} pattern="[a-z0-9_]{3,20}" placeholder={create ? 'Choose a username' : 'Enter your username'}
+                  value={username} disabled={busy} onChange={e => {
+                    setUsername(e.target.value.trim().toLowerCase().replace(/^@/, '')); setHeld(null); setErr('');
+                  }}/>
+              </div>
+              {create && <div className="chat-code-line" role="status">
+                {reserved?.userCode ? <><BadgeCheck size={16}/>Your chat code <b>#{reserved.userCode}</b></>
+                  : reserved?.error ? <>{reserved.error}<button type="button" onClick={() => { setHeld(null); setRetry(i => i + 1); }}>Retry</button></>
+                  : valid.test(username) ? 'Reserving a chat code…' : '3–20 letters, numbers or underscores'}
+              </div>}
+            </div>}
+            {!passwordLogin && <div className="auth-input">
+              <label htmlFor="email">Gmail address</label>
+              <div className="field"><Mail size={18}/>
+                <input id="email" autoComplete="email" type="email" placeholder={create ? 'Enter your Gmail address' : 'Enter your registered Gmail'} required
+                  pattern="[a-z0-9]+(\.[a-z0-9]+)*@gmail\.com" title="Enter a Gmail address ending in @gmail.com"
+                  value={email} onChange={e => { setEmail(e.target.value.trim().toLowerCase()); setErr(''); }} autoCapitalize="none"
+                  maxLength={254} disabled={busy}/>
+              </div>
+            </div>}
+            {(create || passwordLogin) && <div className="auth-input">
+              <div className="password-line"><label htmlFor="password">Sandesh password</label>
+                {passwordLogin && <button type="button" disabled={busy} onClick={() => reset('reset')}>Forgot password?</button>}
+              </div>
+              <div className="field"><LockKeyhole size={18}/>
+                <input id="password" type={visible ? 'text' : 'password'} required value={password}
+                  onChange={e => setPassword(e.target.value)} disabled={busy} minLength={12} maxLength={256}
+                  autoComplete={create ? "new-password" : "current-password"} placeholder={create ? 'Create a password' : 'Enter your password'}/>
+                <button className="ib sm" type="button" aria-label={visible ? 'Hide password' : 'Show password'}
+                  onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={18}/> : <Eye size={18}/>}</button>
+              </div>
+              {create && <small className="auth-note">Use 12+ characters for this browser. Never enter your Google password.</small>}
+            </div>}
+            {err && <p className="err" role="alert">{err}</p>}
+            {provider && !passwordLogin && <div id="clerk-captcha"/>}
+            <button className="cta" disabled={busy || (create && !reserved?.reservation)}>
+              {busy ? <Loader2 className="spin" size={19} aria-label={passwordLogin ? "Signing in" : "Sending code"}/> : <>{create ? 'Continue' : passwordLogin ? 'Sign in' : 'Send verification code'} <ArrowRight size={18}/></>}
             </button>
           </form>
+          {passwordLogin && <>
+            <div className="login-divider">or</div>
+            <button type="button" className="gmail-login" disabled={busy} onClick={() => reset('login')}><Mail size={18}/>Sign in with a Gmail code</button>
+          </>}
+          {!link && !recovery && <p className="switch-auth">{create ? 'Already have an account?' : 'New to Sandesh?'}{' '}
+            <button disabled={busy} onClick={() => reset(create ? 'password' : 'create')}>{create ? 'Sign in' : 'Create account'}</button>
+          </p>}
+          {mode === 'login' && <button className="text-btn" disabled={busy} onClick={() => reset('link')}>Link old account</button>}
+        </>}
+  </AuthShell>;
+}
 
-          {mode === 'register' && (
-            <div className="privacy-notice">
-              <Sparkles size={15} />
-              <span>A random unique 6-digit Secret Code will be generated for your privacy.</span>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Google Direct Sign-In Modal */}
-      {googleModal && (
-        <div className="scrim" onClick={() => setGoogleModal(false)}>
-          <div className="modal auth-google-modal" onClick={(e) => e.stopPropagation()}>
-            <header>
-              <div className="flex-head">
-                <GoogleIcon size={24} />
-                <h3>Sign in with Gmail</h3>
-              </div>
-            </header>
-            <p className="muted">
-              Connect directly with your verified Gmail account. Your profile picture and display name will be imported automatically.
-            </p>
-            <form onSubmit={submitGoogleDirect} className="stack">
-              <label className="field">
-                <Mail size={18} strokeWidth={1.6} />
-                <input
-                  type="email"
-                  value={gmailInput}
-                  onChange={(e) => setGmailInput(e.target.value)}
-                  placeholder="yourname@gmail.com"
-                  autoFocus
-                  required
-                />
-              </label>
-              <label className="field">
-                <User size={18} strokeWidth={1.6} />
-                <input
-                  type="text"
-                  value={gNameInput}
-                  onChange={(e) => setGNameInput(e.target.value)}
-                  placeholder="Your Name (Optional)"
-                />
-              </label>
-              <div className="google-modal-actions">
-                <button type="button" className="ib" onClick={() => setGoogleModal(false)}>
-                  Cancel
-                </button>
-                <button className="cta slim" disabled={busy}>
-                  {busy ? <Loader2 size={18} className="spin" /> : 'Continue to Sandesh'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </main>
-  );
+export function AuthShell({ verifying, children }) {
+  return <main className="auth">
+    <section className="brand">
+      <div className="wordmark"><Logo size={40} decorative />Sandesh</div>
+      <div className="brand-copy">
+        <h1>From here<br /><span>to home.</span></h1>
+        <p>Private chats, voice notes and photos for the people you miss.</p>
+      </div>
+      <Landscape />
+    </section>
+    <section className="formwrap">
+      <div className={verifying ? "authcard verifying" : "authcard"}>
+        <div className="mobile-scene"><Landscape compact /></div>
+        <div className="wordmark mobile-brand"><Logo size={34} decorative />Sandesh</div>
+        {children}
+      </div>
+    </section>
+  </main>;
 }

@@ -1,0 +1,45 @@
+/* Password and verification screens */
+.password-line, .otp-meta { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.password-line button, .otp-resend button { font-size:14px; font-weight:650; color:var(--ink); }
+.password-line button:hover, .otp-address:hover span, .otp-resend button:enabled:hover { text-decoration:underline; text-underline-offset:3px; }
+.login-divider { display:flex; gap:15px; align-items:center; color:var(--mu); font-size:14px; margin:18px 0; }
+.login-divider::before, .login-divider::after { content:''; flex:1; height:1px; background:var(--line-strong); }
+.gmail-login { width:100%; display:flex; justify-content:center; gap:10px; align-items:center; border:1px solid var(--line-strong); color:var(--tx); border-radius:12px; min-height:50px; font-weight:650; }
+.gmail-login svg { color:var(--ink); }
+.gmail-login:hover { background:var(--panel2); }
+#clerk-captcha:empty, .verifying .mobile-scene { display:none; }
+.verify-panel { text-align:center; }
+.otp-letter { display:block; width:134px; height:auto; margin:0 auto 17px; color:var(--ink); }
+.verify-panel .authcard-head h2 { font-size:clamp(30px, 3vw, 40px); }
+.verify-panel .authcard-head p { margin-top:12px; line-height:1.5; }
+.otp-address { display:inline-flex; align-items:center; max-width:100%; gap:8px; color:var(--tx); font-size:16px; font-weight:650; min-height:34px; }
+.otp-address span { overflow-wrap:anywhere; }
+.otp-address svg { flex:none; color:var(--ink); }
+.authcard .verify-panel form { margin-top:28px; gap:17px; }
+.otp-meta { align-items:center; font-size:14px; font-weight:650; margin-bottom:10px; }
+.otp-meta span { display:inline-flex; align-items:center; gap:5px; font-variant-numeric:tabular-nums; font-size:13px; font-weight:600; color:var(--ink); }
+.otp-meta .ending { color:#c45b29; }
+.code-boxes { position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) .18fr repeat(3,minmax(0,1fr)); gap:clamp(4px,1vw,9px); }
+.code-boxes span:nth-child(4) { grid-column:5; }
+.code-boxes span {
+  height:clamp(50px,14vw,65px); display:grid; place-items:center; position:relative;
+  background:var(--panel2); border-radius:12px; border:1.5px solid var(--line-strong);
+  font-size:clamp(23px,6vw,30px); font-variant-numeric:tabular-nums; font-weight:650;
+  transition:background .16s, border-color .16s, box-shadow .16s;
+}
+.code-boxes span.filled { color:var(--ink); background:var(--tint); border-color:transparent; }
+.code-boxes:focus-within span.active { background:var(--panel); border-color:var(--ink); box-shadow:0 0 0 3px var(--tint); }
+.code-boxes:focus-within span.active:empty::before { content:''; height:24px; width:2px; background:var(--ink); animation:otp-caret 1s steps(2) infinite; }
+.code-boxes.invalid span { border-color:#da6167; }
+.code-boxes input { position:absolute; inset:0; opacity:0; width:100%; height:100%; font-size:20px; cursor:text; }
+.otp-resend { display:flex; justify-content:center; align-items:center; gap:6px; font-size:14px; color:var(--mu); }
+.otp-resend button { display:flex; gap:5px; align-items:center; min-height:38px; font-variant-numeric:tabular-nums; }
+.otp-resend button:disabled { color:var(--mu); font-weight:500; }
+.verify-panel .auth-hint { margin-top:18px; padding-top:18px; }
+@keyframes otp-caret { 50% { opacity:0; } }
+@media (prefers-reduced-motion:reduce) { .code-boxes:focus-within span.active:empty::before { animation:none; } }
+@media (max-height:700px) {
+  .otp-letter { width:93px; margin-bottom:10px; }
+  .authcard .verify-panel form { margin-top:16px; gap:10px; }
+  .verify-panel .auth-hint { margin-top:8px; }
+}

@@ -1,6 +1,9 @@
-import { useState, useRef } from 'react';
+import { changeDevicePassword } from './vault.js';
+import Wallpapers from './Wallpapers.jsx';
+import { acceptedTypes, preparePhoto } from './photos.js';
+import { useState, useRef, useEffect } from 'react';
 import {
-  User,
+  ChevronRight,
   Palette,
   MessageSquare,
   Bell,
@@ -13,12 +16,12 @@ import {
   RefreshCw,
   Camera,
   Image as ImageIcon,
-  Copy,
-  Sparkles,
-  Upload
+  Copy
 } from 'lucide-react';
 import { api, errMsg } from './api.js';
-import { Avatar, Modal, GRAD } from './ui.jsx';
+import { selection, surface } from './wallpaper.js';
+import { SidePanel, PanelLink } from './SidePanel.jsx';
+import { Avatar, GRAD, copyText } from './ui.jsx';
 
 const Switch = ({ on, set, label, hint }) => (
   <div className="srow">
@@ -28,6 +31,7 @@ const Switch = ({ on, set, label, hint }) => (
     </div>
     <button
       role="switch"
+      aria-label={label}
       aria-checked={on}
       className={`sw ${on ? 'on' : ''}`}
       onClick={() => set(!on)}
@@ -38,35 +42,55 @@ const Switch = ({ on, set, label, hint }) => (
 );
 
 const ACC = {
-  emerald: 'Emerald (WhatsApp)',
-  indigo: 'Royal Indigo',
-  sky: 'Ocean Cyan',
-  amber: 'Amber Gold',
-  rose: 'Rose Pink',
-  violet: 'Cyber Violet',
+  teal: 'Sandesh Teal',
+  green: 'Emerald',
+  indigo: 'Indigo',
+  sky: 'Sky',
+  amber: 'Amber',
+  rose: 'Rose',
+  violet: 'Violet',
 };
 
-const WALLPAPERS = [
-  { id: 'doodle', name: 'WhatsApp Doodle', desc: 'Classic subtle pattern' },
-  { id: 'emerald', name: 'Emerald Night', desc: 'Rich deep emerald glow' },
-  { id: 'midnight', name: 'Midnight Mesh', desc: 'Dark starry gradient' },
-  { id: 'cyber', name: 'Cyber Grid', desc: 'Futuristic grid vibe' },
-  { id: 'sunset', name: 'Sunset Glow', desc: 'Warm ambient glow' },
-  { id: 'minimal', name: 'Clean Solid', desc: 'No background pattern' },
-  { id: 'custom', name: 'Custom Image', desc: 'Upload your own wallpaper' },
-];
 
 const TABS = [
-  ['profile', 'Profile', User],
-  ['look', 'Appearance', Palette],
-  ['wallpaper', 'Wallpapers', ImageIcon],
-  ['chat', 'Chats', MessageSquare],
-  ['notif', 'Notifications', Bell],
+  ['look', 'Appearance', Palette, 'Theme, accent colour and text size'],
+  ['wallpaper', 'Wallpapers', ImageIcon, 'Default chat background'],
+  ['chat', 'Chats', MessageSquare, 'Typing, previews and sending'],
+  ['notif', 'Notifications', Bell, 'Sound and desktop alerts'],
   ['account', 'Account', Shield],
 ];
 
-export default function Settings({ me, setMe, s, set, onClose, onLogout, notify }) {
-  const [tab, setTab] = useState('profile');
+function Devices({ current, unlink, notify, onSync }) {
+  const [devices, setDevices] = useState([]);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api.get('/me/devices').then(r => setDevices(r.data)).catch(e => setError(errMsg(e)));
+  }, []);
+  const remove = async curve => {
+    if (!window.confirm('Stop sending future messages to this browser? Its existing history stays on that browser.')) return;
+    try {
+      await unlink(curve);
+      setDevices(list => list.filter(d => d.curve !== curve));
+      notify('Browser unlinked.');
+    } catch (e) { setError(errMsg(e)); }
+  };
+  return <section className="stack">
+    <b>Linked browsers · {devices.length}/5</b>
+    <small>New messages arrive on all linked devices. Transfer earlier chats before clearing site data. Keep the device with your history open.</small>
+    {onSync && <button className="cta slim" disabled={devices.length < 2} onClick={onSync}>
+      <RefreshCw size={16} /> Sync history to this device
+    </button>}
+    {error && <small role="alert">{error}</small>}
+    {devices.map(({ curve }) => <div className="srow" key={curve}>
+      <div><b>{current === curve ? 'This browser' : 'Linked browser'}</b>
+        <small><code>{curve.slice(0, 12)}…{curve.slice(-5)}</code></small></div>
+      {current !== curve && <button className="danger" onClick={() => remove(curve)}>Unlink</button>}
+    </div>)}
+  </section>;
+}
+
+export default function Settings({ device, unlink, onSync, pendingSync, accountOnly, profileOnly, me, setMe, s, set, onClose, onLogout, notify }) {
+  const [tab, setTab] = useState(accountOnly ? 'account' : profileOnly ? 'profile' : null);
   const [p, setP] = useState({
     name: me.name,
     bio: me.bio || '',
@@ -78,43 +102,27 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
   const [regenBusy, setRegenBusy] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const fileRef = useRef();
-  const wallFileRef = useRef();
 
-  const handleAvatarFile = (e) => {
+
+  const choosePhoto = async e => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      notify('Photo must be less than 5MB');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setP((prev) => ({ ...prev, avatar: reader.result }));
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleWallpaperFile = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      notify('Wallpaper must be less than 8MB');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      set({ wallpaper: 'custom', customWallpaper: reader.result });
-      notify('Custom wallpaper applied!');
-    };
-    reader.readAsDataURL(file);
+    e.target.value = '';
+    setBusy(true);
+    try {
+      const image = await preparePhoto(file, true);
+      setP(prev => ({ ...prev, avatar: image }));
+    } catch (err) { notify(err.message); }
+    finally { setBusy(false); }
   };
 
   const save = async () => {
     setBusy(true);
     try {
-      const { data } = await api.patch('/me', p);
+      const { data } = await api.patch('/me', { name: p.name, bio: p.bio, color: p.color, ...(p.avatar !== me.avatar && { avatar: p.avatar }) });
       setMe(data);
-      notify('Profile updated successfully!');
+      setP({ name: data.name, bio: data.bio || '', avatar: data.avatar || '', color: data.color, userCode: data.userCode });
+      notify('Profile updated.');
     } catch (e) {
       notify(errMsg(e));
     } finally {
@@ -123,12 +131,13 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
   };
 
   const regenerateCode = async () => {
+    if (!window.confirm('Replace your chat code? The old code will stop working. Existing chats will stay open.')) return;
     setRegenBusy(true);
     try {
       const { data } = await api.post('/me/regenerate-code');
       setP((prev) => ({ ...prev, userCode: data.userCode }));
       setMe((prev) => ({ ...prev, userCode: data.userCode }));
-      notify(`New Secret Code generated: #${data.userCode}`);
+      notify('Your chat code has changed.');
     } catch (e) {
       notify(errMsg(e));
     } finally {
@@ -136,15 +145,16 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
     }
   };
 
-  const copyCode = () => {
+  const copyCode = async () => {
     const text = `@${me.username} #${me.userCode}`;
-    navigator.clipboard?.writeText(text);
+    if (!await copyText(text, notify)) return;
     setCodeCopied(true);
-    notify('Username and Secret Code copied!');
+
     setTimeout(() => setCodeCopied(false), 2000);
   };
 
   const desktop = async (on) => {
+    if (on && !('Notification' in window)) return notify('This browser does not support notifications.');
     if (
       on &&
       'Notification' in window &&
@@ -156,155 +166,84 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
     set({ desktop: on });
   };
 
+  const profile = tab === 'profile';
+  const title = profile ? 'Profile' : TABS.find(([id]) => id === tab)?.[1] || 'Settings';
+  const back = tab && !profileOnly && !accountOnly ? () => setTab(null) : null;
+  const dirty = p.name !== me.name || p.bio !== (me.bio || '') || p.avatar !== (me.avatar || '') || p.color !== me.color;
   return (
-    <Modal title="Settings" onClose={onClose} wide>
-      <div className="sgrid">
-        <div className="snav">
-          {TABS.map(([k, l, I]) => (
-            <button
-              key={k}
-              className={tab === k ? 'on' : ''}
-              onClick={() => setTab(k)}
-            >
-              <I size={18} strokeWidth={1.6} />
-              {l}
-            </button>
-          ))}
-        </div>
-
-        <div className="sbody">
-          {/* PROFILE TAB */}
-          {tab === 'profile' && (
-            <>
-              {/* Profile Avatar Selection */}
-              <div className="prof-card">
-                <div
-                  className="avatar-edit-box"
-                  onClick={() => fileRef.current?.click()}
-                  title="Click to change profile picture"
-                >
-                  <Avatar name={p.name} color={p.color} avatar={p.avatar} size={84} />
-                  <div className="avatar-edit-badge">
-                    <Camera size={18} />
-                  </div>
-                </div>
-                <input
-                  type="file"
-                  ref={fileRef}
-                  onChange={handleAvatarFile}
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                />
-                <div className="prof-meta">
-                  <b>{p.name || 'Your Profile'}</b>
-                  <small>@{me.username} • {me.email}</small>
-                  <div className="prof-avatar-btns">
-                    <button
-                      type="button"
-                      className="cta slim outline-btn"
-                      onClick={() => fileRef.current?.click()}
-                    >
-                      <Upload size={14} /> Upload photo
-                    </button>
-                    {p.avatar && (
-                      <button
-                        type="button"
-                        className="text-btn danger-text"
-                        onClick={() => setP({ ...p, avatar: '' })}
-                      >
-                        Remove photo
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Avatar Color Swatches if no custom photo */}
-              {!p.avatar && (
-                <div className="swatches-box">
-                  <span className="lbl-sm">Or choose profile gradient:</span>
-                  <div className="swatches">
-                    {GRAD.map((g, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        aria-label={`Avatar colour ${i + 1}`}
-                        onClick={() => setP({ ...p, color: i })}
-                        style={{
-                          background: `linear-gradient(135deg, ${g[0]}, ${g[1]})`,
-                        }}
-                      >
-                        {p.color === i && <Check size={16} strokeWidth={2.4} />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* WhatsApp-Style Secret Code Card */}
-              <div className="secret-code-card">
-                <div className="secret-code-head">
-                  <Sparkles size={18} className="sparkle-icon" />
-                  <div>
-                    <b>WhatsApp-Style Secret Code</b>
-                    <small>Required by anyone who wants to start a private chat with you.</small>
-                  </div>
-                </div>
-                <div className="secret-code-actions">
-                  <div className="secret-code-badge">
-                    <span>#</span>
-                    <b>{p.userCode || me.userCode}</b>
-                  </div>
-                  <button type="button" className="btn-copy" onClick={copyCode} title="Copy Code">
-                    {codeCopied ? <Check size={16} /> : <Copy size={16} />}
-                    <span>{codeCopied ? 'Copied' : 'Copy'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-regen"
-                    onClick={regenerateCode}
-                    disabled={regenBusy}
-                    title="Generate new unique random code"
-                  >
-                    <RefreshCw size={15} className={regenBusy ? 'spin' : ''} />
-                    <span>Change Code</span>
-                  </button>
-                </div>
-              </div>
-
-              <label className="lbl">
-                Display Name
-                <input
-                  className="inp"
-                  value={p.name}
-                  maxLength={40}
-                  onChange={(e) => setP({ ...p, name: e.target.value })}
-                />
-              </label>
-
-              <label className="lbl">
-                About / Bio
-                <textarea
-                  className="inp"
-                  rows={2}
-                  maxLength={140}
-                  value={p.bio}
-                  onChange={(e) => setP({ ...p, bio: e.target.value })}
-                  placeholder="Hey there! I am using Sandesh."
-                />
-              </label>
-
-              <label className="lbl">
-                Username (Locked)
-                <input className="inp" value={`@${me.username}`} disabled />
-              </label>
-
-              <button className="cta slim" onClick={save} disabled={busy}>
-                {busy ? 'Saving…' : 'Save Changes'}
-              </button>
-            </>
+    <SidePanel title={title} back={back} close={onClose}>
+      {pendingSync && <button className="cta slim" onClick={onClose}>Review history sync request</button>}
+      {!tab && <>
+        <button className="profile-link" onClick={() => setTab('profile')}>
+          <Avatar name={me.name} color={me.color} avatar={me.avatar} size={58} />
+          <span><b>{me.name}</b><small>@{me.username}</small></span>
+          <ChevronRight size={19} />
+        </button>
+        <section className="panel-section">
+          <h3>Preferences</h3>
+          {TABS.slice(0, 4).map(([id, label, Icon, hint]) =>
+            <PanelLink key={id} icon={Icon} label={label} hint={hint} onClick={() => setTab(id)}>
+              {id === 'wallpaper' && <span className="wall-surface panel-swatch" style={surface(selection(s), true)} />}
+            </PanelLink>
           )}
+        </section>
+        <section className="panel-section">
+          <h3>Security</h3>
+          <PanelLink label="Account" icon={Shield} hint="Linked devices, sync and sign out" onClick={() => setTab('account')} />
+        </section>
+      </>}
 
+      {profile && <>
+        <section className="profile-top">
+          <button aria-label="Change profile picture" className="avatar-edit-box"
+            disabled={busy} onClick={() => fileRef.current?.click()}>
+            <Avatar name={p.name || me.name} color={p.color} avatar={p.avatar} size={100} />
+            <span className="avatar-edit-badge"><Camera size={17} /></span>
+          </button>
+          <input type="file" hidden ref={fileRef} onChange={choosePhoto} accept={acceptedTypes} />
+          <b>@{me.username}</b>
+          <div className="photo-actions">
+            <button className="text-btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+              {p.avatar ? 'Change photo' : 'Upload photo'}
+            </button>
+            {p.avatar && <button className="text-btn danger-text" disabled={busy}
+              onClick={() => setP({ ...p, avatar: '' })}>Remove</button>}
+          </div>
+          {!p.avatar && <div className="swatches" role="group" aria-label="Avatar colour">
+            {GRAD.map(([bg, fg], i) => (
+              <button key={i} aria-label={`Avatar colour ${i + 1}`} aria-pressed={p.color === i}
+                onClick={() => setP({ ...p, color: i })} style={{ background: bg, color: fg }}>
+                {p.color === i && <Check size={17} strokeWidth={2.4} />}
+              </button>
+            ))}
+          </div>}
+        </section>
+        <form className="stack" onSubmit={e => { e.preventDefault(); if (dirty && !busy && p.name.trim()) save(); }}>
+          <label className="lbl">Display name
+            <input className="inp" value={p.name} required maxLength={40} disabled={busy}
+              onChange={e => setP({ ...p, name: e.target.value })} />
+          </label>
+          <label className="lbl">About
+            <textarea className="inp" rows={2} maxLength={140} disabled={busy} value={p.bio}
+              onChange={e => setP({ ...p, bio: e.target.value })} placeholder="Add a short bio" />
+          </label>
+          <button className="cta slim" disabled={busy || !dirty || !p.name.trim()}>
+            {busy ? 'Saving…' : 'Save changes'}
+          </button>
+        </form>
+        <section className="panel-section profile-code">
+          <h3>Your chat code</h3>
+          <button onClick={copyCode} className="code" aria-label="Copy username and chat code">
+            <b>#{p.userCode || me.userCode}</b>
+            {codeCopied ? <Check size={17} /> : <Copy size={17} />}
+            {codeCopied ? 'Copied' : 'Copy'}
+          </button>
+          <small>Share your username and code with people you want to chat with.</small>
+          <button className="text-btn" onClick={regenerateCode} disabled={regenBusy}>
+            <RefreshCw size={15} /> Change code
+          </button>
+        </section>
+      </>}
           {/* APPEARANCE TAB */}
           {tab === 'look' && (
             <>
@@ -317,6 +256,7 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
                 ].map(([k, l, I]) => (
                   <button
                     key={k}
+                    aria-pressed={s.theme === k}
                     className={s.theme === k ? 'on' : ''}
                     onClick={() => set({ theme: k })}
                   >
@@ -326,12 +266,13 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
                 ))}
               </div>
 
-              <div className="lbl">Accent Colour</div>
+              <div className="lbl">Accent colour</div>
               <div className="accents">
                 {Object.entries(ACC).map(([k, l]) => (
                   <button
                     key={k}
                     data-accent={k}
+                    aria-pressed={s.accent === k}
                     className={s.accent === k ? 'on' : ''}
                     onClick={() => set({ accent: k })}
                   >
@@ -341,7 +282,7 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
                 ))}
               </div>
 
-              <div className="lbl">Text Size</div>
+              <div className="lbl">Text size</div>
               <div className="seg">
                 {[
                   ['sm', 'Small'],
@@ -350,6 +291,7 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
                 ].map(([k, l]) => (
                   <button
                     key={k}
+                    aria-pressed={s.size === k}
                     className={s.size === k ? 'on' : ''}
                     onClick={() => set({ size: k })}
                   >
@@ -361,65 +303,23 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
           )}
 
           {/* CHAT WALLPAPERS TAB */}
-          {tab === 'wallpaper' && (
-            <>
-              <div className="lbl">Choose Chat Wallpaper</div>
-              <p className="muted">Personalize the background of all your chats with curated designs or your custom photo.</p>
-
-              <div className="wallpaper-grid">
-                {WALLPAPERS.map((w) => (
-                  <button
-                    key={w.id}
-                    className={`wall-card ${s.wallpaper === w.id ? 'on' : ''}`}
-                    onClick={() => {
-                      if (w.id === 'custom') wallFileRef.current?.click();
-                      else set({ wallpaper: w.id });
-                    }}
-                  >
-                    <div className={`wall-thumb wall-thumb-${w.id}`} />
-                    <div className="wall-info">
-                      <b>{w.name}</b>
-                      <small>{w.desc}</small>
-                    </div>
-                    {s.wallpaper === w.id && <Check size={18} className="wall-check" />}
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="file"
-                ref={wallFileRef}
-                onChange={handleWallpaperFile}
-                accept="image/*"
-                style={{ display: 'none' }}
-              />
-
-              {s.wallpaper === 'custom' && (
-                <div className="srow">
-                  <div>
-                    <b>Custom Wallpaper Active</b>
-                    <small>Custom photo loaded for your chats</small>
-                  </div>
-                  <button
-                    type="button"
-                    className="cta slim"
-                    onClick={() => wallFileRef.current?.click()}
-                  >
-                    Change Image
-                  </button>
-                </div>
-              )}
-            </>
-          )}
+          {tab === 'wallpaper' && <Wallpapers settings={s} save={set} />}
 
           {/* CHAT TAB */}
           {tab === 'chat' && (
+            <>
             <Switch
               on={s.enterSend}
               set={(v) => set({ enterSend: v })}
               label="Press Enter to send"
               hint={s.enterSend ? 'Shift + Enter adds a new line' : 'Ctrl + Enter sends the message'}
             />
+            <Switch on={s.previews} set={previews => set({ previews })} label="Message previews"
+              hint="Show message text and drafts in your chat list" />
+            <Switch on={s.typing} set={typing => set({ typing })} label="Show when I’m typing"
+              hint="Let others see when you’re writing in a chat" />
+            <small className="tool-note">Use Ctrl or ⌘ + K to find a chat. Paste a photo into the message field or drop it into the conversation.</small>
+            </>
           )}
 
           {/* NOTIFICATION TAB */}
@@ -443,21 +343,48 @@ export default function Settings({ me, setMe, s, set, onClose, onLogout, notify 
           {/* ACCOUNT TAB */}
           {tab === 'account' && (
             <>
-              <div className="srow">
+              <div className="srow account-head">
                 <Avatar name={me.name} color={me.color} avatar={me.avatar} size={48} />
                 <div style={{ flex: 1 }}>
                   <b>{me.name}</b>
                   <small>@{me.username} • {me.email}</small>
-                  <small style={{ color: 'var(--a1)', marginTop: '4px' }}>Secret Code: #{me.userCode}</small>
+
                 </div>
               </div>
-              <button className="danger" onClick={onLogout}>
+              <small className="tool-note">Verified Gmail · Keep your recovery key safe for new browsers and password resets.</small>
+              <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />
+              <form className="stack" autoComplete="off" onSubmit={async event => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const fields = new FormData(form);
+                if (fields.get('replacement') !== fields.get('confirmation')) return notify('Passwords do not match.');
+                setBusy(true);
+                try {
+                  const { data } = await api.get('/me/encryption');
+                  await changeDevicePassword(me, data, fields.get('current'), fields.get('replacement'));
+                  form.reset();
+                  notify('Device password updated for this browser.');
+                } catch (e) { notify(e.isAxiosError ? errMsg(e) : 'Check your current device password and browser storage.'); }
+                finally { setBusy(false); }
+              }}>
+                <label className="lbl">Current device password
+                  <input className="inp" name="current" type="password" autoComplete="off" required />
+                </label>
+                <label className="lbl">New password for this browser
+                  <input className="inp" name="replacement" type="password" autoComplete="off"
+                    minLength={12} maxLength={256} placeholder="At least 12 characters" required />
+                </label>
+                <label className="lbl">Confirm new password
+                  <input className="inp" name="confirmation" type="password" autoComplete="off" required />
+                </label>
+                <button className="cta slim" disabled={busy}>Change device password</button>
+              </form>
+              <button className="danger" onClick={() => onLogout(false)}>
                 <LogOut size={18} strokeWidth={1.6} /> Sign out of Sandesh
               </button>
+              <button className="danger" onClick={() => { if (window.confirm('Sign out of all your devices? This clears remembered sign-ins. Keep your recovery key and use Gmail next time.')) onLogout(true); }}>Sign out everywhere</button>
             </>
           )}
-        </div>
-      </div>
-    </Modal>
+    </SidePanel>
   );
 }

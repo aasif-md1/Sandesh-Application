@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sandesh · Sender setup</title>
+<style nonce="CSP_NONCE">
+*{box-sizing:border-box}body{margin:0;padding:32px 16px;background:#f1f7f6;color:#163636;font:16px/1.5 system-ui}
+main{max-width:480px;margin:5vh auto;background:white;padding:clamp(22px,5vw,36px);border:1px solid #d6e5e2;border-radius:22px}
+small{color:#007978;font-weight:700}h1{font-size:28px;line-height:1.2;letter-spacing:-.8px;margin:16px 0 8px}
+p{color:#476060;font-size:15px}label{font-size:14px;font-weight:600;display:block;margin-top:20px}
+input,button{font:16px system-ui;width:100%;padding:14px;border:1px solid #bccfcc;border-radius:10px;margin-top:6px}
+button{background:#007574;color:white;font-weight:650;margin-top:22px;cursor:pointer;border:0}button:disabled{opacity:.5}
+a{color:#006b67;font-weight:650}#status{font-weight:600}#status:empty{display:none}
+</style>
+<main>
+<small>Sandesh &nbsp; / &nbsp; Local setup</small>
+<h1>Connect a sender</h1>
+<p>Use a dedicated Gmail account to send Sandesh verification codes. The sender address will be visible to recipients.</p>
+<form autocomplete="off">
+<p><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Create a new Google App Password ↗</a> for Sandesh. Never enter your Google login password here.</p>
+<label>Sender Gmail address<input id="email" type="email" required maxlength="254" placeholder="sender@gmail.com" autocomplete="off"></label>
+<label>New 16-character App Password<input id="secret" type="password" required maxlength="32" autocomplete="new-password" placeholder="xxxx xxxx xxxx xxxx"></label>
+<p>The local server verifies the connection with Gmail and saves the sender settings in <code>server/.env</code> on this computer. Keep this file private.</p>
+<button disabled>Verify and save</button>
+</form>
+<p id="status" role="status"></p>
+<a id="back" href="http://localhost:5173/?otp" hidden>Open Sandesh →</a>
+</main>
+<script nonce="CSP_NONCE">
+const token = location.hash.slice(1);
+history.replaceState(null,'','/');
+const form = document.querySelector('form');
+const submit = document.querySelector('button');
+const statusBox = document.querySelector('#status');
+const password = document.querySelector('#secret');
+if (/^[a-f0-9]{64}$/.test(token)) submit.disabled = false;
+else { form.hidden = true; statusBox.textContent = 'Open the original private setup link.'; }
+form.onsubmit = async e => {
+  e.preventDefault();
+  if (submit.disabled) return;
+  if (!/^[a-zA-Z0-9]{16}$/.test(password.value.replace(/\s/g,''))) {
+    statusBox.textContent = 'Use a new 16-character Google App Password.';
+    password.value = '';
+    return;
+  }
+  submit.disabled = true;
+  statusBox.textContent = 'Verifying with Gmail…';
+  const body = JSON.stringify({ email: document.querySelector('#email').value, password: password.value });
+  password.value = '';
+  try {
+    const result = await fetch('/', {method:'POST', redirect:'error', credentials:'omit', headers:{'Content-Type':'application/json','X-Setup':token}, body});
+    statusBox.textContent = await result.text() || 'Setup expired. Open a new setup link.';
+    if (result.ok) {
+      form.reset();
+      form.hidden = true;
+      document.querySelector('#back').hidden = false;
+    }
+  } catch { statusBox.textContent = 'Setup closed or expired. Check the sender status in Sandesh.'; }
+  finally { submit.disabled = false; }
+};
+</script>
+</html>

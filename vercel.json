@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "regions": ["bom1"],
+  "installCommand": "npm ci --prefix server --omit=dev && npm ci --prefix client --include=dev",
+  "buildCommand": "VITE_HOSTED=1 npm --prefix client run build",
+  "outputDirectory": "client/dist",
+  "functions": {
+    "api/live.mjs": { "maxDuration": 300, "includeFiles": "client/public/apple-touch-icon.png" }
+  },
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/live" }
+  ],
+  "headers": [
+    { "source": "/(.*)", "headers": [
+      { "key": "X-Content-Type-Options", "value": "nosniff" },
+      { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+      { "key": "X-Frame-Options", "value": "DENY" },
+      { "key": "Content-Security-Policy", "value": "frame-ancestors 'none'" }
+    ] }
+  ]
+}

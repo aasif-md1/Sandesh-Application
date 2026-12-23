@@ -1,1 +1,31 @@
-{"name":"sandesh-server","type":"module","private":true,"scripts":{"dev":"node --watch src/server.js","start":"node src/server.js"},"dependencies":{"bcryptjs":"^2.4.3","cors":"^2.8.5","dotenv":"^16.4.5","express":"^4.21.0","express-rate-limit":"^7.4.0","helmet":"^8.0.0","jsonwebtoken":"^9.0.2","mongoose":"^8.8.0","sandesh":"file:..","socket.io":"^4.8.0"}}
+{
+  "name": "sandesh-server",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "node --experimental-test-module-mocks --test test/chat.test.js test/migration.test.js test/clerk.test.js",
+    "test:mongo": "node --test test/mongo.test.js",
+    "migrate:history": "node src/migrate.js"
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.41.0",
+    "@socket.io/mongo-adapter": "^0.4.0",
+    "bcryptjs": "^2.4.3",
+    "cookie": "^2.0.2",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "express-rate-limit": "^7.4.0",
+    "helmet": "^8.0.0",
+    "mongoose": "^9.13.6",
+    "nodemailer": "^11.1.0",
+    "openpgp": "^6.3.3",
+    "sharp": "^0.35.6",
+    "socket.io": "^4.8.0"
+  },
+  "devDependencies": {
+    "mongodb-memory-server-core": "^12.1.0",
+    "socket.io-client": "^4.8.4"
+  }
+}

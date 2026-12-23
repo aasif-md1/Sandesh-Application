@@ -1,3 +1,13 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-export default defineConfig({ plugins: [react()], server: { proxy: { '/api': 'http://127.0.0.1:5000', '/socket.io': { target: 'http://127.0.0.1:5000', ws: true } } } });
+
+const proxy = {
+  '/api': 'http://127.0.0.1:5000',
+  '/socket.io': { target: 'http://127.0.0.1:5000', ws: true }
+};
+export default defineConfig({
+  plugins: [react()],
+  optimizeDeps: { include: ['@clerk/react'], exclude: ['@dtelecom/vodozemac-wasm'] },
+  server: { proxy, strictPort: true, fs: { strict: true, allow: ['.'] } },
+  preview: { proxy, port: 5173, strictPort: true }
+});

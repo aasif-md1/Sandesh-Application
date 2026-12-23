@@ -1,0 +1,12 @@
+**/.env*
+**/node_modules/**
+**/dist/**
+**/test/**
+server/data/**
+server/scripts/**
+.sandesh-deploy/**
+.git/**
+docs/**
+*.log
+*.zip
+firebase.json

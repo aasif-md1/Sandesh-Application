@@ -1,49 +1,62 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 
 const DEF = {
-  theme: 'dark',
-  accent: 'emerald',
+  theme: 'light',
+  accent: 'teal',
   size: 'md',
-  wallpaper: 'doodle',
+  wallpaper: 'mist',
   customWallpaper: '',
   enterSend: true,
   sound: true,
+  previews: true,
+  typing: true,
   desktop: false,
 };
 
+// Local theme previews use the real app without changing this browser's preferences.
+const requestedTheme = import.meta.env.DEV && new URLSearchParams(location.search).get('preview');
+const preview = requestedTheme === 'light' || requestedTheme === 'dark';
+
 export function useSettings() {
   const [s, set] = useState(() => {
+    let saved;
     try {
-      const saved = JSON.parse(localStorage.getItem('sandesh_settings'));
-      return { ...DEF, ...saved };
+      saved = JSON.parse(localStorage.getItem('sandesh_settings'));
     } catch {
-      return DEF;
+      // Use the defaults if local storage is unavailable.
     }
+    // Adopt the new brand for the former default. Emerald remains selectable as green.
+    const accent = saved?.accent === 'emerald' ? DEF.accent : saved?.accent || DEF.accent;
+    const settings = { ...DEF, ...saved, accent };
+    return preview ? { ...settings, theme: requestedTheme, accent: DEF.accent } : settings;
   });
 
   useEffect(() => {
-    localStorage.setItem('sandesh_settings', JSON.stringify(s));
+    if (preview) return;
+    try {
+      localStorage.setItem('sandesh_settings', JSON.stringify(s));
+    } catch {
+      // Storage may be full or disabled. Keep this tab usable.
+    }
+  }, [s]);
+
+  useLayoutEffect(() => {
     const d = document.documentElement;
     const mq = matchMedia('(prefers-color-scheme: dark)');
+    const themeColor = document.querySelector('meta[name="theme-color"]');
 
     const apply = () => {
       d.dataset.theme = s.theme === 'system' ? (mq.matches ? 'dark' : 'light') : s.theme;
+      if (themeColor) themeColor.content = d.dataset.theme === 'dark' ? '#0f2428' : '#007978';
     };
     apply();
     mq.addEventListener('change', apply);
 
-    d.dataset.accent = s.accent || 'emerald';
+    d.dataset.accent = s.accent;
     d.dataset.size = s.size || 'md';
-    d.dataset.wallpaper = s.wallpaper || 'doodle';
-
-    if (s.wallpaper === 'custom' && s.customWallpaper) {
-      d.style.setProperty('--custom-wall', `url("${s.customWallpaper}")`);
-    } else {
-      d.style.removeProperty('--custom-wall');
-    }
 
     return () => mq.removeEventListener('change', apply);
-  }, [s]);
+  }, [s.theme, s.accent, s.size]);
 
   return [s, (p) => set((v) => ({ ...v, ...p }))];
 }

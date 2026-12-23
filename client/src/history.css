@@ -1,0 +1,17 @@
+.history-dialog, .history-dialog form {
+  display:grid; gap:16px; text-align:center; line-height:1.5; min-width:0;
+}
+.history-symbol {
+  display:flex; align-items:center; justify-content:center; gap:10px;
+  color:var(--ink); background:var(--tint); border-radius:28px;
+  width:fit-content; padding:14px 22px; margin:auto;
+}
+.history-dialog p, .history-dialog small { color:var(--mu); margin:0; }
+.history-dialog label { font-weight:600; font-size:14px; }
+.history-dialog .history-code {
+  font:600 clamp(22px,6vw,31px)/1.4 monospace; letter-spacing:.13em;
+  padding:12px; text-align:center; color:var(--ink); border-radius:14px;
+  background:var(--tint); width:100%; min-width:0; margin-top:8px; height:auto;
+}
+.history-dialog .text-btn { min-height:42px; }
+.history-dialog .cta { width:100%; }
