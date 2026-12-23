@@ -5,6 +5,26 @@ import { JSDOM } from 'jsdom';
 import { createServer } from 'vite';
 import { act, createElement } from 'react';
 import { fileURLToPath } from 'node:url';
+import { del, get, setMany } from 'idb-keyval';
+import { retireLegacyAccounts } from '../src/retireLegacyAccounts.js';
+
+test('account retirement is scoped and runs once across concurrent tabs', async () => {
+  const key = 'pk_test_' + Buffer.from('strong-glider-5918.clerk.accounts.dev$').toString('base64url');
+  const old = ['sandesh:olm:old:device:message:42', 'sandesh:olm:old:device', 'sandesh:pin:old:peer',
+    'sandesh:login:v1:example', 'sandesh:device-password:v1:old', 'sandesh:reset-key:v1:old',
+    'sandesh:browser-id:v1', 'sandesh:unlock'];
+  const keep = ['other:login:v1:example', 'sandesh:other', 'sandesh:login-extra'];
+  await setMany([...old, ...keep].map(k => [k, 'before']));
+  await retireLegacyAccounts('different-instance');
+  for (const k of old) assert.equal(await get(k), 'before');
+  await Promise.all([retireLegacyAccounts(key), retireLegacyAccounts(key)]);
+  for (const k of old) assert.equal(await get(k), undefined);
+  for (const k of keep) assert.equal(await get(k), 'before');
+  await setMany(old.map(k => [k, 'new']));
+  await retireLegacyAccounts(key);
+  for (const k of old) assert.equal(await get(k), 'new');
+  await Promise.all([...old, ...keep].map(k => del(k)));
+});
 
 // No real browser profile, provider session, mail, or external API calls.
 test('sign in, request a reset, correct a pasted OTP and reopen the same identity', async t => {
@@ -71,6 +91,7 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
   await unlockDevice(me, record, password, code);
   await assert.rejects(passwordProof(me.username, 'wrong test password'));
   await act(async () => root.render(createElement(Auth, { onAuth: (...args) => { auth = args; } })));
+  await until(() => $('#username'));
   assert.equal($('#username').placeholder, 'Enter your username');
   assert.equal($('#username').parentElement.textContent.includes('@'), false);
   await fill('#username', ' @Maya ');

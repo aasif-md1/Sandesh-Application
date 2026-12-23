@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { get } from 'idb-keyval';
+import { retireLegacyAccounts } from './retireLegacyAccounts.js';
 import { api, errMsg } from './api.js';
 import { Logo } from './ui.jsx';
 import Landscape from './Landscape.jsx';
@@ -24,8 +25,11 @@ export default function Auth({ onAuth, forgot }) {
   const [mode, setMode] = useState(forgot ? 'reset' : new URLSearchParams(location.search).has('signin') ? 'password' : null);
   useEffect(() => {
     const controller = new AbortController();
-    Promise.all([api.get('/config', { signal: controller.signal }), get('sandesh:browser-id:v1').catch(() => null)])
-      .then(([{ data }, known]) => {
+    api.get('/config', { signal: controller.signal })
+      .then(async ({ data }) => {
+        if (controller.signal.aborted) return;
+        await retireLegacyAccounts(data.clerkPublishableKey);
+        const known = await get('sandesh:browser-id:v1').catch(() => null);
         if (controller.signal.aborted) return;
         setMode(current => current || (known ? 'password' : 'create'));
         setConfig(data);
@@ -33,8 +37,8 @@ export default function Auth({ onAuth, forgot }) {
       .catch(() => { if (!controller.signal.aborted) setConfig({ failed: true }); });
     return () => controller.abort();
   }, []);
-  if (mode === 'password') return <AuthForm mode={mode} setMode={setMode} onAuth={onAuth}/>;
   if (!config || config.failed) return <LoginStatus failed={config?.failed}/>;
+  if (mode === 'password') return <AuthForm mode={mode} setMode={setMode} onAuth={onAuth}/>;
   const props = { mode, setMode, onAuth };
   if (!config.clerkPublishableKey) return <AuthForm {...props}/>;
   const fallback = <LoginStatus onSignIn={() => setMode('password')}/>;
