@@ -1,3 +1,4 @@
+import { makeIdentity, newRecoveryCode, recoveryKey, unlockIdentity } from './crypto.js';
 import { encryptItems, decryptItems } from './backup.js';
 
 export const scope = 'https://www.googleapis.com/auth/drive.appdata';
@@ -21,6 +22,7 @@ export function driveFiles(access, signal, send = fetch) {
       headers: { ...init.headers, Authorization: 'Bearer ' + access } });
     if (!reply.ok) {
       const why = (await reply.json().catch(() => null))?.error?.errors?.[0]?.reason;
+      if (why === 'accessNotConfigured') throw new Error('disabled');
       throw new Error(why === 'storageQuotaExceeded' ? 'full' : reply.status === 401 ? 'reconnect'
         : reply.status === 403 ? 'denied' : 'network');
     }
@@ -57,6 +59,29 @@ export function driveFiles(access, signal, send = fetch) {
       const file = await reply.json();
       if (!file.id || file.name !== name || Number(file.size) !== data.byteLength) throw new Error('incomplete');
       return file;
+    },
+    // A fresh throwaway identity isolates the check from every actual backup.
+    // Never accept a caller-supplied file ID for cleanup.
+    async checkBackup(progress = () => {}) {
+      const uid = crypto.randomUUID();
+      const wrapping = await recoveryKey(newRecoveryCode());
+      const bundle = await makeIdentity(uid, wrapping);
+      const writer = await unlockIdentity(uid, bundle, wrapping);
+      const item = { id: crypto.randomUUID(), text: 'Sandesh test ' + crypto.randomUUID() };
+      const data = await encryptItems(writer, [item]);
+      const name = 'probe-' + crypto.randomUUID() + '.tmp';
+      progress('Uploading encrypted sample…');
+      const file = await this.upload(name, data);
+      try {
+        progress('Restoring and checking the signature…');
+        const reader = await unlockIdentity(uid, bundle, wrapping);
+        const items = await decryptItems(reader, await this.download(file));
+        if (items.size !== 1 || items.get(item.id)?.text !== item.text) throw new Error('incomplete');
+      } finally {
+        progress('Removing test file…');
+        try { await call('/drive/v3/files/' + encodeURIComponent(file.id), { method: 'DELETE' }); }
+        catch { throw new Error('cleanup'); }
+      }
     },
     async download(file) {
       if (!file.size || Number(file.size) > bytes) throw new Error('size');

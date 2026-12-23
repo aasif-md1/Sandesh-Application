@@ -1,3 +1,4 @@
+import { clearTab, idleLimit, lastActivity, readTab, tabWriter } from './tabSession.js';
 import { get, setMany, update, del } from 'idb-keyval';
 import { fingerprint, recoveryKey, unlockIdentity, to64, from64, hex, signature } from './crypto.js';
 
@@ -103,7 +104,33 @@ async function rememberBrowser(me, record, password, code, identity) {
   await setMany([[slot(uid), vault], [loginSlot(me.username), { uid, sealed, refreshedFor: record.tag }], [resetSlot(uid), key]]);
 }
 
+async function tabCipher(uid, record, iv) {
+  if (!record.resumeTag || !record.publicKey) throw new Error('No session');
+  const [vault, key] = await Promise.all([get(slot(uid)), get(resetSlot(uid))]);
+  if (!vault || !key || key.extractable) throw new Error('No device key');
+  const binding = ['sandesh-tab-v1', uid, record.resumeTag, record.publicKey, to64(vault.iv)];
+  return [{ name: 'AES-GCM', iv, additionalData: encoder.encode(JSON.stringify(binding)) }, key];
+}
+
+export async function resumeDevice(me, record, autoLock) {
+  const uid = me._id;
+  try {
+    const saved = readTab();
+    if (!saved || (autoLock && Date.now() >= lastActivity() + idleLimit)) throw new Error('Locked');
+    const [algorithm, key] = await tabCipher(uid, record, from64(saved.iv));
+    const raw = await crypto.subtle.decrypt(algorithm, key, from64(saved.data));
+    const identity = await unlockIdentity(uid, record, await recoveryKey(new TextDecoder().decode(raw)));
+    await pin(uid, uid, await fingerprint(record.publicKey));
+    if (autoLock && Date.now() >= lastActivity() + idleLimit) throw new Error('Locked');
+    return identity;
+  } catch {
+    clearTab();
+    return null;
+  }
+}
+
 export async function unlockDevice(me, record, password, recovery) {
+  const save = tabWriter();
   const uid = me._id;
   const code = recovery ?? await openCode(uid, record.publicKey, await get(slot(uid)), password);
   const identity = await unlockIdentity(uid, record, await recoveryKey(code));
@@ -112,6 +139,12 @@ export async function unlockDevice(me, record, password, recovery) {
   if (recovery || login?.uid !== uid || (record.refreshLogin && login.refreshedFor !== record.tag)) {
     await rememberBrowser(me, record, password, code, identity);
   }
+  try {
+    const iv = random(12);
+    const [algorithm, key] = await tabCipher(uid, record, iv);
+    const data = await crypto.subtle.encrypt(algorithm, key, encoder.encode(code));
+    save({ iv: to64(iv), data: to64(new Uint8Array(data)) });
+  } catch { /* Optional reload support must never prevent a password unlock. */ }
   return identity;
 }
 

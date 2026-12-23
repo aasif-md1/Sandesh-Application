@@ -1,5 +1,5 @@
 import { clustered, rateStore } from './cloud.js';
-import { attachDrive } from './drive.js';
+import { attachDrive, driveOAuth } from './drive.js';
 import { settle } from './delivery.js';
 import { attachDevices } from './devices.js';
 import { deliverArchive } from './history.js';
@@ -36,6 +36,8 @@ async function signIn(req, res, user, status = 200) {
 }
 
 api.use(limit(1200));
+// The standalone round-trip test needs only Google's public JS client ID.
+api.get('/drive/client', (_req, res) => res.json({ clientId: driveOAuth().config.clientId }));
 api.post('/auth/logout', wrap(async (req, res) => {
   await endSession(req, res);
   res.sendStatus(204);
@@ -116,7 +118,7 @@ api.post('/me/browser', limit(15), wrap(async (req, res) => {
 api.get('/me/encryption', wrap(async (req, res) => {
   const user = await User.findById(req.uid).select('+keyBackup');
   if (!user) return bad(res, 'Account not found.', 401);
-  res.json({ publicKey: user.publicKey, backup: user.keyBackup, tag: req.unlockTag, refreshLogin: req.loginProvider === 'otp' });
+  res.json({ publicKey: user.publicKey, backup: user.keyBackup, tag: req.unlockTag, resumeTag: req.resumeTag, refreshLogin: req.loginProvider === 'otp' });
 }));
 
 api.post('/me/encryption', limit(10), wrap(async (req, res) => {

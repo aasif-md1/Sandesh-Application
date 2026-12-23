@@ -2,10 +2,10 @@ import { useState, useEffect } from 'react';
 import { LockKeyhole, ShieldCheck, Download, Copy, Loader2 } from 'lucide-react';
 import { api, errMsg } from './api.js';
 import { newRecoveryCode, makeIdentity, recoveryKey, fingerprint } from './crypto.js';
-import { hasDevicePassword, unlockDevice, pin, recoverHere } from './vault.js';
+import { hasDevicePassword, resumeDevice, unlockDevice, pin, recoverHere } from './vault.js';
 import { Logo } from './ui.jsx';
 
-export default function Encryption({ me, onUnlock, logout, initialPassword, onForgot }) {
+export default function Encryption({ me, autoLock, onUnlock, logout, initialPassword, onForgot }) {
   const [request] = useState(() => initialPassword.current?.reset ? initialPassword.current : undefined);
   const [preset, setPreset] = useState(() => typeof initialPassword.current === 'string' ? initialPassword.current : undefined);
   const [recovered, setRecovered] = useState(false);
@@ -29,6 +29,11 @@ export default function Encryption({ me, onUnlock, logout, initialPassword, onFo
       if (!active) return;
       const local = await hasDevicePassword(uid, data);
       if (!active) return;
+      if (local && !request && !preset && window.performance.getEntriesByType?.('navigation')[0]?.type === 'reload') {
+        const identity = await resumeDevice(me, data, autoLock);
+        if (!active) return;
+        if (identity) return onUnlock(identity);
+      }
       if (local && request?.reset && request.wrappedRecovery) {
         const recovery = await recoverHere(uid, request.wrappedRecovery).catch(() => '');
         if (!active) return;
@@ -67,7 +72,7 @@ export default function Encryption({ me, onUnlock, logout, initialPassword, onFo
       if (creating) {
         const bundle = await makeIdentity(uid, await recoveryKey(code));
         await api.post('/me/encryption', bundle);
-        current = { ...bundle, tag: record.tag };
+        current = { ...bundle, tag: record.tag, resumeTag: record.resumeTag };
         setRecord(current);
       }
       onUnlock(await unlockDevice(me, current, password, setup ? code : undefined));

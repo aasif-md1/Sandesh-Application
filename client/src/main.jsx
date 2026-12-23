@@ -3,37 +3,18 @@ import { createRoot } from 'react-dom/client';
 import { api, identify, socket, errMsg } from './api.js';
 import { useSettings } from './settings.js';
 import Auth, { AuthShell } from './Auth.jsx';
+import { clearTab, lastActivity, touchTab, idleLimit } from './tabSession.js';
 import { del } from 'idb-keyval';
 import { Logo } from './ui.jsx';
 import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
 import './messaging.css';
-import './launch.css';
+import Launch from './Launch.jsx';
 
 const Encryption = lazy(() => import('./Encryption.jsx'));
+const DriveCheck = lazy(() => import('./DriveCheck.jsx'));
 const Chat = lazy(() => import('./Chat.jsx'));
-
-function Launch() {
-  const [done, setDone] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
-  useEffect(() => {
-    if (done) return;
-    const root = document.getElementById('session');
-    root.inert = true;
-    // Allow the sign-in form to load under the animation. Never block on a slow API.
-    const timer = setTimeout(() => setDone(true), 2600);
-    return () => { clearTimeout(timer); root.inert = false; };
-  }, [done]);
-  if (done) return null;
-  return <div className="launch" aria-hidden="true" onAnimationEnd={event => {
-    if (event.animationName === 'launch-fade') setDone(true);
-  }}>
-    <div className="launch-brand">
-      <div className="launch-bird"><Logo size={86} decorative /></div>
-      <span>Sandesh</span>
-    </div>
-  </div>;
-}
 
 function App() {
   const [me, setMe] = useState(null);
@@ -43,7 +24,9 @@ function App() {
   const [error, setError] = useState('');
   const [settings, setSettings] = useSettings();
   const initialPassword = useRef();
-  const enter = (user, password) => {
+  const previousAutoLock = useRef(settings.autoLock);
+  const enter = (user, password, restoring = false) => {
+    if (!restoring || window.performance.getEntriesByType?.('navigation')[0]?.type !== 'reload') clearTab();
     if (user) setForgot(false);
     initialPassword.current = password;
     setIdentity(null);
@@ -52,14 +35,17 @@ function App() {
     setReady(true);
   };
   const lock = () => {
+    clearTab();
     initialPassword.current = undefined;
     socket.disconnect();
     setIdentity(null);
   };
   useEffect(() => {
-    if (!identity || !settings.autoLock) return;
-    const interval = 5 * 60 * 1000;
-    let deadline = Date.now() + interval, timer;
+    if (!identity) return;
+    const previous = previousAutoLock.current;
+    previousAutoLock.current = settings.autoLock;
+    if (!settings.autoLock) return;
+    let deadline = ((previous && lastActivity()) || touchTab()) + idleLimit, timer;
     function check() {
       clearTimeout(timer);
       if (Date.now() >= deadline) return lock();
@@ -67,7 +53,7 @@ function App() {
     }
     function activity(event) {
       if (!event.isTrusted || document.hidden) return;
-      if (Date.now() < deadline) deadline = Date.now() + interval;
+      if (Date.now() < deadline) deadline = touchTab() + idleLimit;
       check();
     }
     const events = ['keydown', 'pointerdown', 'wheel', 'touchstart'];
@@ -89,7 +75,7 @@ function App() {
   };
   const restore = async () => {
     setError('');
-    try { enter((await api.get('/me')).data); }
+    try { enter((await api.get('/me')).data, undefined, true); }
     catch (e) {
       if (e.response?.status === 401) expire();
       else setError(errMsg(e));
@@ -131,7 +117,7 @@ function App() {
   return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
     {identity?.uid === me._id
       ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
-      : <Encryption key={me._id} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={setIdentity} logout={logout} />}
+      : <Encryption key={me._id} autoLock={settings.autoLock} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={setIdentity} logout={logout} />}
   </Suspense>;
 }
 class AppBoundary extends Component {
@@ -151,4 +137,8 @@ class AppBoundary extends Component {
 // Vite can re-evaluate this entry when a shared module is replaced.
 const root = import.meta.hot?.data.root ?? createRoot(document.getElementById('root'));
 if (import.meta.hot) import.meta.hot.data.root = root;
-root.render(<AppBoundary><div id="session"><App /></div><Launch /></AppBoundary>);
+const testingDrive = new URLSearchParams(location.search).has('drive-test');
+root.render(<AppBoundary>{testingDrive
+  ? <Suspense fallback={<main className="boot">Opening Drive test…</main>}><DriveCheck /></Suspense>
+  : <><div id="session"><App /></div><Launch /></>}
+</AppBoundary>);

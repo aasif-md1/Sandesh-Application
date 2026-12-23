@@ -80,6 +80,8 @@ export async function requireAuth(req, res, next) {
     req.uid = session.uid;
     req.loginProvider = session.provider;
     req.unlockTag = unlockTag(session);
+    // A distinct binding for reloads. Unlike the signing tag, this is never saved in IndexedDB.
+    req.resumeTag = digest('sandesh-reload-v1:' + session.id);
     next();
   } catch (err) { next(err); }
 }

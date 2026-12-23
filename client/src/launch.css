@@ -1,27 +1,121 @@
 #session { display: contents; }
 .launch {
-  position: fixed; inset: 0; z-index: 20000; overflow: hidden;
-  display: grid; place-items: center; color: #113c3c; background: #f8fbfa;
-  animation: launch-fade .47s 1.19s cubic-bezier(.55,0,.28,1) both;
+  --head: #007978;
+  --wing: #00b89e;
+  --tail: #6cde9c;
+  --paper: #fbfaf5;
+  --haze: #daf6eb;
+  --sweep: cubic-bezier(.68, 0, .32, 1);
+  --settle: cubic-bezier(.18, .8, .22, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 20000;
+  overflow: hidden;
+  color: #103b39;
+  background: var(--tail);
+  animation: launch-sweep .53s 1.79s var(--sweep) both;
 }
-[data-theme="dark"] .launch { color: #e3faf5; background: #0f1b1d; }
+[data-theme="dark"] .launch {
+  --head: #30bbb8;
+  --wing: #39d8b8;
+  --tail: #91edbb;
+  --paper: #0b191d;
+  --haze: #123a3c;
+  color: #edfffa;
+  background: #177878;
+}
+.launch-wake, .launch-paper {
+  position: absolute;
+  inset: 0;
+  background: var(--wing);
+  animation: launch-sweep .55s 1.69s var(--sweep) both;
+}
+.launch-paper {
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse 68% 75% at 16% 108%, var(--haze), transparent),
+    radial-gradient(ellipse 62% 84% at 100% -20%, var(--haze), transparent), var(--paper);
+  animation-delay: 1.59s;
+}
 .launch-brand {
-  display: flex; flex-direction: column; align-items: center; gap: 12px;
-  animation: launch-zoom .59s 1.08s cubic-bezier(.64,0,.52,1) both;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  transform-origin: 50% 33%;
+  animation: launch-takeoff .58s 1.43s cubic-bezier(.74, 0, .54, 1) both;
 }
-.launch-bird { animation: launch-arrive .84s cubic-bezier(.2,.72,.24,1) both; }
-.launch-bird img { display: block; }
-.launch-brand span {
-  font: 750 clamp(36px, 8vw, 47px)/1.05 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
+.launch-flight { position: relative; width: clamp(88px, 13vmin, 118px); }
+.launch-trail {
+  position: absolute;
+  width: 760%;
+  height: 300%;
+  left: -330%;
+  top: -100%;
+  fill: none;
+  stroke: var(--wing);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: launch-trace .97s ease-in-out both;
+}
+.launch-bird {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  fill: var(--head);
+  animation: launch-land .74s .18s var(--settle) both;
+}
+.launch-feathers, .launch-wing {
+  transform-origin: 82% 52%;
+  animation: launch-fold .76s .24s var(--settle) both;
+}
+.launch-wing { fill: var(--wing); animation: launch-flap .86s .23s var(--settle) both; }
+.launch-name {
+  overflow: hidden;
+  padding: 0 .1em;
+  font: 760 clamp(40px, 8vmin, 54px)/1.16 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
   letter-spacing: -.055em;
-  animation: launch-title .54s .41s cubic-bezier(.18,.8,.28,1) both;
+  animation: launch-leave .3s 1.47s ease-in both;
 }
-@keyframes launch-arrive {
-  0% { opacity: 0; transform: translateY(36px) scale(.74); }
-  45% { opacity: 1; transform: translateY(24px) scale(1.035); }
-  100% { opacity: 1; transform: none; }
+.launch-name span {
+  display: inline-block;
+  animation: launch-letter .5s calc(.57s + var(--i) * .044s) var(--settle) both;
 }
-@keyframes launch-title { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-@keyframes launch-zoom { from { transform: scale(1); } to { transform: scale(3.1); } }
-@keyframes launch-fade { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+@keyframes launch-trace {
+  from { stroke-dashoffset: 1; opacity: 0; }
+  42% { opacity: .7; }
+  to { stroke-dashoffset: -1; opacity: 0; }
+}
+@keyframes launch-land {
+  0% { opacity: 0; transform: translate(-136%, 38%) rotate(-32deg) scale(.23); }
+  24% { opacity: 1; }
+  68% { transform: translate(2%, -4%) rotate(4deg) scale(1.03); }
+  100% { transform: none; }
+}
+@keyframes launch-fold {
+  from { transform: rotate(-42deg) scale(.55); }
+  66% { transform: rotate(5deg); }
+  to { transform: none; }
+}
+@keyframes launch-flap {
+  0% { transform: rotate(42deg) scaleY(.28); }
+  49% { transform: rotate(-16deg) scaleY(.9); }
+  76% { transform: rotate(6deg) scaleY(1.06); }
+  100% { transform: none; }
+}
+@keyframes launch-letter {
+  from { transform: translateY(110%) rotate(9deg); }
+  to { transform: none; }
+}
+@keyframes launch-leave { to { opacity: 0; transform: translateY(20%); } }
+@keyframes launch-takeoff {
+  0% { transform: none; }
+  28% { transform: scale(.94); }
+  100% { transform: translate(23%, -24%) rotate(12deg) scale(14); }
+}
+/* Peel back three nested curves, echoing the edge of the wing. */
+@keyframes launch-sweep {
+  from { clip-path: ellipse(155% 160% at 95% -12%); }
+  to { clip-path: ellipse(0% 0% at 95% -12%); }
+}
 @media (prefers-reduced-motion: reduce) { .launch { display: none; } }

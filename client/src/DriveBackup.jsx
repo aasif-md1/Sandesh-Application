@@ -1,49 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Cloud, CloudDownload, CloudUpload } from 'lucide-react';
-import { scope, driveFiles, restoreDrive, uploadDrive } from './drive.js';
+import { loadGoogle, authorize, errors } from './googleDriveAuth.js';
+import { driveFiles, restoreDrive, uploadDrive } from './drive.js';
 import { api } from './api.js';
 
-let googleLoader;
-function loadGoogle() {
-  if (window.google?.accounts?.oauth2) return Promise.resolve();
-  return googleLoader ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.onload = resolve;
-    script.onerror = () => { googleLoader = null; reject(new Error('network')); };
-    document.head.append(script);
-  });
-}
-
-function authorize({ clientId, offline }, email) {
-  return new Promise((resolve, reject) => {
-    const common = {
-      client_id: clientId, scope, include_granted_scopes: false, login_hint: email,
-      error_callback: () => reject(new Error('popup')),
-      callback: reply => {
-        if (reply.error) return reject(new Error('denied'));
-        if (offline && reply.code) return resolve({ code: reply.code });
-        if (!reply.access_token || !reply.scope?.split(' ').includes(scope)) return reject(new Error('denied'));
-        resolve({ access: reply.access_token, seconds: Number(reply.expires_in) });
-      }
-    };
-    const oauth = window.google.accounts.oauth2;
-    if (offline) oauth.initCodeClient({ ...common, ux_mode: 'popup' }).requestCode();
-    else oauth.initTokenClient(common).requestAccessToken({ prompt: '' });
-  });
-}
-
-const errors = {
-  account: 'Choose the Gmail account you use for Sandesh.',
-  denied: 'Drive access is unavailable. Check app permissions and Google Drive API setup.',
-  reconnect: 'Google authorization expired. Reconnect Drive to resume.',
-  popup: 'Allow the Google popup and try again in your browser.',
-  empty: 'No backup found for this Sandesh account on this Drive.',
-  full: 'Google Drive is full. Free up space and retry.',
-  size: 'A backup part exceeds the file limit.',
-  incomplete: 'The upload did not finish. Previous backups are safe.'
-};
 const minute = 60000;
 const exchange = async body => {
   try {
@@ -212,6 +172,7 @@ export default function DriveBackup({ drive }) {
       </button>
       {!v.connected && !config?.offline && <small>Automatic uploads stop when Google access expires or you close this tab. Reconnect to resume.</small>}
     </>}
+    <a className="text-btn" href="/?drive-test" target="_blank" rel="noopener noreferrer">Test with a sample message</a>
     {v.message && <small role="status">{v.message}</small>}
     {v.enabled && <button className="text-btn" disabled={v.busy} onClick={stop}>Turn off on this browser</button>}
   </section>;

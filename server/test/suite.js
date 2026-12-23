@@ -175,6 +175,9 @@ export function runChatTests(mongo) {
         assert.equal((await request('/me/encryption', account, bundle)).status, 409);
         const saved = (await request('/me/encryption', account)).result;
         assert.equal(saved.publicKey, bundle.publicKey);
+        assert.match(saved.resumeTag, /^[a-f0-9]{64}$/);
+        assert.notEqual(saved.resumeTag, saved.tag);
+        assert.equal((await request('/me/encryption', account)).result.resumeTag, saved.resumeTag);
         assert.ok(!JSON.stringify(saved).includes(code));
         await assert.rejects(unlockIdentity(account._id, saved, await recoveryKey(newRecoveryCode())));
         keys.set(account._id, await unlockIdentity(account._id, saved, await recoveryKey(code)));
@@ -190,6 +193,9 @@ export function runChatTests(mongo) {
       assert.equal((await request('/rooms')).status, 401);
       assert.equal((await request('/me', alice)).result.username, 'alice');
       assert.equal((await request('/auth/google', null, { email: alice.email })).status, 401);
+      const driveClient = await request('/drive/client');
+      assert.deepEqual(Object.keys(driveClient.result), ['clientId']);
+      assert.match(driveClient.result.clientId, /\.apps\.googleusercontent\.com$/);
       const config = await request('/config');
       assert.deepEqual(config.result, { emailOtp: true });
       assert.equal((await request('/auth/firebase', null, { mode: 'login' })).status, 410);

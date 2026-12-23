@@ -52,6 +52,36 @@ test('Drive calls use only the app data space and verify the account and upload 
   await assert.rejects(expired.list('test'), /reconnect/);
 });
 
+test('Drive diagnostic verifies an encrypted sample and cleans up only the file it created', async () => {
+  let blob, deleted = 0, corrupt = false;
+  const drive = driveFiles('test', new AbortController().signal, async (url, opts) => {
+    const path = new URL(url).pathname;
+    if (opts.method === 'POST') {
+      assert.equal(path, '/upload/drive/v3/files');
+      const raw = Buffer.from(await opts.body.arrayBuffer());
+      assert.ok(!raw.includes('Sandesh test '));
+      const meta = JSON.parse(raw.toString().split('\r\n')[3]);
+      assert.match(meta.name, /^probe-[a-f0-9-]+\.tmp$/);
+      assert.deepEqual(meta.parents, ['appDataFolder']);
+      const mark = 'application/octet-stream\r\n\r\n';
+      blob = raw.subarray(raw.indexOf(mark) + mark.length, raw.lastIndexOf('\r\n--'));
+      return Response.json({ id: 'sample', name: meta.name, size: String(blob.length) });
+    }
+    assert.equal(path, '/drive/v3/files/sample');
+    if (opts.method === 'DELETE') {
+      deleted++;
+      return new Response(null, { status: 204 });
+    }
+    if (corrupt) blob[blob.length - 1] ^= 1;
+    return new Response(blob);
+  });
+  await drive.checkBackup();
+  assert.equal(deleted, 1);
+  corrupt = true;
+  await assert.rejects(drive.checkBackup());
+  assert.equal(deleted, 2);
+});
+
 test('email styling preserves provider fields and ignores protected templates', () => {
   const body = '<p>{{> app_logo}}</p><a href="{{magic_link}}">{{app.name}}</a>{{> footer}}';
   const template = { body, markup: body, slug: 'magic_link_sign_in', subject: 'Sign in',
