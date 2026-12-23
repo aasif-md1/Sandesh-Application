@@ -5,7 +5,7 @@ import { groups, selection, surface } from './wallpaper.js';
 import './wallpapers.css';
 
 const categoryFor = item => Object.keys(groups).find(group =>
-  groups[group].some(design => design.id === item.id)) || 'Scenes';
+  groups[group].some(design => design.id === item.id)) || 'Doodles';
 
 export default function Wallpapers({ settings, override, save, reset }) {
   const active = selection(override || settings);

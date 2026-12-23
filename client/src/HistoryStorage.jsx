@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Upload, HardDrive } from 'lucide-react';
+import DriveBackup from './DriveBackup.jsx';
 import { createBackup, restoreBackup } from './backup.js';
 
-export default function HistoryStorage({ identity, transport, refresh }) {
+export default function HistoryStorage({ identity, transport, refresh, drive }) {
   const [busy, setBusy] = useState('');
   const [status, setStatus] = useState('');
   const [persistent, setPersistent] = useState(false);
@@ -22,6 +23,7 @@ export default function HistoryStorage({ identity, transport, refresh }) {
         const { count, skipped } = await restoreBackup(identity, transport, file, () => alive.current);
         if (!alive.current) return;
         refresh();
+        drive.schedule();
         setStatus(count + ' messages restored. ' + skipped + ' already saved or unavailable.');
       } else {
         const { data, count, skipped } = await createBackup(identity, transport, () => alive.current);
@@ -38,7 +40,7 @@ export default function HistoryStorage({ identity, transport, refresh }) {
         : /^(History exceeds|No readable|Backup is too)/.test(e.message) ? e.message : 'Could not create a backup. Check your connection and storage.');
     } finally { setBusy(''); }
   }
-  return <section className="stack">
+  return <><DriveBackup drive={drive}/><section className="stack">
     <b>Chat storage</b>
     <small>The server removes new message content once all linked browsers have saved it. Clearing site data can erase your only copy.</small>
     {navigator.storage?.persist && (persistent ? <small>Persistent browser storage enabled.</small> :
@@ -57,5 +59,5 @@ export default function HistoryStorage({ identity, transport, refresh }) {
     }} />
     <button className="cta slim" disabled={!!busy} onClick={() => input.current.click()}><Upload size={16} /> Restore from file</button>
     {(busy || status) && <small role="status">{busy || status}</small>}
-  </section>;
+  </section></>;
 }

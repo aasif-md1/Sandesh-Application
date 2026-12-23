@@ -105,11 +105,11 @@ export default function Encryption({ me, onUnlock, logout, initialPassword, onFo
             }}><Copy size={16} />{copied ? 'Copied' : 'Copy key'}</button>
             <button type="button" onClick={saveFile}><Download size={16} />Save file</button>
           </div>
-          <p className="key-warning">You’ll need this key on another browser, after clearing site data or when Gmail reset is unavailable. Never share it.</p>
+          <p className="key-warning">You’ll need this key after changing devices or clearing site data. Store it separately from your Google Drive backup. Never share it.</p>
           <label className="key-saved"><input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} />
             I saved my recovery key in a safe place.</label>
         </> : recovered ? <p>Gmail verified. Choose a new password for this browser. Your chats and recovery key stay the same.</p> : setup && <>
-          <p>{request?.reset ? 'Gmail verified. This browser has no active recovery setup. Enter your saved recovery key to keep your encrypted chats.' : 'Enter your saved recovery key. On a new device, you can then sync earlier chats from a linked device that still has them.'}</p>
+          <p>{request?.reset ? 'Gmail verified. This browser has no active recovery setup. Enter your saved recovery key to keep your encrypted chats.' : 'Enter your saved recovery key. Then open Settings → Account to restore from Google Drive or sync from a linked device.'}</p>
           <label className="lbl">Recovery key
             <input className="inp" type="password" autoComplete="off" value={code} maxLength={100}
               onChange={e => setCode(e.target.value)} placeholder="Paste your saved key" required />

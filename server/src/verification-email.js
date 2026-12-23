@@ -89,7 +89,8 @@ const mailLogo = 'https://sandesh-chat-omega.vercel.app/sandesh-mail.svg';
 // placeholder while Gmail's proxy downloads the mark. The name remains text.
 const vectorMark = url =>
   `<span aria-hidden="true" style="display:block;width:45px;height:45px;background-image:url('${url}');background-repeat:no-repeat;background-position:center;background-size:45px 45px"></span>`;
-const clerkMark = vectorMark(mailLogo);
+const clerkMark = vectorMark('https://sandesh-chat-omega.vercel.app/apple-touch-icon.png')
+  .replace('<span ', '<span class="sandesh-logo" ');
 
 function render(code, logo, requestTime = '') {
   return `<!doctype html>
@@ -97,6 +98,7 @@ function render(code, logo, requestTime = '') {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>${subject}</title>
 <style>
+${logo === clerkMark ? '@supports (background-image:url("logo.svg")) { .sandesh-logo { background-image:url(' + mailLogo + ')!important } }' : ''}
 @media (prefers-color-scheme:dark){
   .page{background:#0e1c20!important}
   .card{background:#15292d!important;border-color:#2b4549!important}

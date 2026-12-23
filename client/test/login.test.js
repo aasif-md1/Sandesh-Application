@@ -28,7 +28,7 @@ test('account retirement is scoped and runs once across concurrent tabs', async 
 
 // No real browser profile, provider session, mail, or external API calls.
 test('sign in, request a reset, correct a pasted OTP and reopen the same identity', async t => {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/?signin' });
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
   const { window } = dom;
   Object.assign(globalThis, { window, document: window.document, location: window.location,
     FormData: window.FormData, IS_REACT_ACT_ENVIRONMENT: true });

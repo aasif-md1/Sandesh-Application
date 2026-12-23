@@ -18,7 +18,7 @@ test('every scene and thumbnail is a bundled WebP and all wallpaper IDs are uniq
 });
 
 test('previous wallpaper choices map to new designs and keep user intensity', () => {
-  const replacements = { doodle: 'mist', sunset: 'apricot', emerald: 'coast', midnight: 'moon',
+  const replacements = { doodle: 'chai', sunset: 'apricot', emerald: 'coast', midnight: 'moon',
     cyber: 'ink', jaipur: 'bloom', tide: 'silk' };
   for (const [wallpaper, id] of Object.entries(replacements)) {
     const item = selection({ wallpaper, wallStrength: 58 });
@@ -26,7 +26,8 @@ test('previous wallpaper choices map to new designs and keep user intensity', ()
     assert.equal(item.strength, 58);
   }
   assert.equal(selection({ wallpaper: 'minimal' }).id, 'minimal');
-  assert.equal(selection({}).id, 'mist');
+  assert.equal(Object.keys(groups)[0], 'Doodles');
+  assert.equal(selection({}).id, 'chai');
 });
 
 test('custom photos are local and invalid values fall back to the default', () => {

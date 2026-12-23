@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, EyeOff, ArrowLeft } from 'lucide-react';
-import { get } from 'idb-keyval';
 import { retireLegacyAccounts } from './retireLegacyAccounts.js';
 import { api, errMsg } from './api.js';
 import { Logo } from './ui.jsx';
@@ -22,16 +21,14 @@ export function LoginStatus({ failed = false, onSignIn }) {
 
 export default function Auth({ onAuth, forgot }) {
   const [config, setConfig] = useState(null);
-  const [mode, setMode] = useState(forgot ? 'reset' : new URLSearchParams(location.search).has('signin') ? 'password' : null);
+  const [mode, setMode] = useState(forgot ? 'reset' : new URLSearchParams(location.search).has('signup') ? 'create' : 'password');
   useEffect(() => {
     const controller = new AbortController();
     api.get('/config', { signal: controller.signal })
       .then(async ({ data }) => {
         if (controller.signal.aborted) return;
         await retireLegacyAccounts(data.clerkPublishableKey);
-        const known = await get('sandesh:browser-id:v1').catch(() => null);
         if (controller.signal.aborted) return;
-        setMode(current => current || (known ? 'password' : 'create'));
         setConfig(data);
       })
       .catch(() => { if (!controller.signal.aborted) setConfig({ failed: true }); });

@@ -3,6 +3,7 @@ import { wallStyle } from './wallpaper.js';
 import { SidePanel, WallpaperLink } from './SidePanel.jsx';
 import { historySync } from './sync.js';
 import HistoryDialog from './HistoryDialog.jsx';
+import { useDriveBackup } from './DriveBackup.jsx';
 import { createTransport } from './ratchet.js';
 import { openArchive, unseal } from './crypto.js';
 import { pin } from './vault.js';
@@ -113,6 +114,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     loadRooms();
     if (id) fetchMsgs(id);
   };
+  const drive = useDriveBackup({ identity, transport, email: me.email, started, refresh: refreshHistory, notify });
   const readWall = async id => {
     try {
       const value = await transport.wallpaper(id);
@@ -277,6 +279,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         loadRooms();
         return notify(response?.error || 'Message could not be sent.');
       }
+      drive.schedule();
       setDrafts(all => all[id] === draft ? { ...all, [id]: {} } : all);
       if (ref.current.active === id) setReply(null);
     } catch (e) {
@@ -320,7 +323,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       finally {
         busy = false;
         if (running()) {
-          if (changed) channel.current?.postMessage('history');
+          if (changed) {
+            channel.current?.postMessage('history');
+            drive.schedule();
+          }
           // A sibling tab may have committed and acknowledged first.
           refreshHistory();
           if (failed && !failures) notify('Some messages are pending. Check browser storage. Sandesh will retry.');
@@ -434,6 +440,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       if (!alive) return;
       controller.current = historySync(identity, transport, socket, setSync, () => {
         refreshHistory();
+        drive.schedule();
         channel.current?.postMessage('history');
       });
       setStarted(true);
@@ -562,7 +569,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         <Settings key={modal} profileOnly={modal === 'profile'}
           device={transport.device} unlink={transport.unlink}
           onLock={onLock}
-          historyStorage={{ identity, transport, refresh: refreshHistory }}
+          historyStorage={{ identity, transport, refresh: refreshHistory, drive }}
           pendingSync={sync?.state === 'approve'}
           onSync={() => { setModal(null); controller.current.request(); }}
           me={me}

@@ -12,6 +12,13 @@
   display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden;
   background:var(--panel); color:var(--tx); overflow-wrap:anywhere;
 }
+.drive-backup > b, .drive-secondary { display:flex; align-items:center; gap:9px; }
+.drive-backup > b svg { color:var(--a1); }
+.drive-summary { padding:12px 14px; border-radius:14px; background:var(--panel2); }
+.drive-summary strong { font-size:14px; }
+.drive-summary small { display:block; margin-top:4px; font-size:13px; color:var(--mu); }
+.drive-secondary { justify-content:center; color:var(--tx); border:1px solid var(--line-strong); border-radius:14px; min-height:44px; font-weight:600; }
+.drive-secondary:disabled { opacity:.55; }
 .user-panel { border-right:1px solid var(--line); }
 .room-panel { border-left:1px solid var(--line); }
 .panel-title {

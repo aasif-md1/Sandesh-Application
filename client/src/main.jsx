@@ -9,9 +9,31 @@ import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
 import './messaging.css';
+import './launch.css';
 
 const Encryption = lazy(() => import('./Encryption.jsx'));
 const Chat = lazy(() => import('./Chat.jsx'));
+
+function Launch() {
+  const [done, setDone] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+  useEffect(() => {
+    if (done) return;
+    const root = document.getElementById('session');
+    root.inert = true;
+    // Allow the sign-in form to load under the animation. Never block on a slow API.
+    const timer = setTimeout(() => setDone(true), 2600);
+    return () => { clearTimeout(timer); root.inert = false; };
+  }, [done]);
+  if (done) return null;
+  return <div className="launch" aria-hidden="true" onAnimationEnd={event => {
+    if (event.animationName === 'launch-fade') setDone(true);
+  }}>
+    <div className="launch-brand">
+      <div className="launch-bird"><Logo size={86} decorative /></div>
+      <span>Sandesh</span>
+    </div>
+  </div>;
+}
 
 function App() {
   const [me, setMe] = useState(null);
@@ -129,4 +151,4 @@ class AppBoundary extends Component {
 // Vite can re-evaluate this entry when a shared module is replaced.
 const root = import.meta.hot?.data.root ?? createRoot(document.getElementById('root'));
 if (import.meta.hot) import.meta.hot.data.root = root;
-root.render(<AppBoundary><App /></AppBoundary>);
+root.render(<AppBoundary><div id="session"><App /></div><Launch /></AppBoundary>);

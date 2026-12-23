@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test": "node --experimental-test-module-mocks --test test/chat.test.js test/migration.test.js test/clerk.test.js",
+    "test": "node --experimental-test-module-mocks --test test/chat.test.js test/drive.test.js test/migration.test.js test/clerk.test.js",
     "test:mongo": "node --test test/mongo.test.js",
     "migrate:history": "node src/migrate.js"
   },

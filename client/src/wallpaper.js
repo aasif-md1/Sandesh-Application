@@ -25,17 +25,17 @@ function doodle(id, name, paper, nightPaper) {
 }
 
 export const groups = {
-  Scenes: [
-    scene('mist', 'Monsoon', 78, .57),
-    scene('apricot', 'Last train', 86, .60, '68% 76%'),
-    scene('coast', 'Sea foam', 76, .55),
-    scene('moon', 'Moonrise', 97, .94, '63% 42%'),
-  ],
   Doodles: [
     doodle('chai', 'Chai time', '#fbf2e3', '#231e1b'),
     doodle('trip', 'Day trip', '#e9f5ee', '#10231f'),
     doodle('orbit', 'Orbit', '#f0effc', '#1b192b'),
     doodle('petals', 'In bloom', '#fcf0f2', '#2b1c25'),
+  ],
+  Scenes: [
+    scene('mist', 'Monsoon', 78, .57),
+    scene('apricot', 'Last train', 86, .60, '68% 76%'),
+    scene('coast', 'Sea foam', 76, .55),
+    scene('moon', 'Moonrise', 97, .94, '63% 42%'),
   ],
   Gradients: [
     blend('silk', 'Sage', '#fff6dc #b2d9c4 #72aeab #578596', '#32493e #284843 #133733 #0b202b',
@@ -68,7 +68,7 @@ export const groups = {
 };
 const designs = new Map(Object.values(groups).flat().map(item => [item.id, item]));
 const replacements = new Map([
-  ['doodle', 'mist'], ['emerald', 'coast'], ['midnight', 'moon'], ['cyber', 'ink'],
+  ['doodle', 'chai'], ['emerald', 'coast'], ['midnight', 'moon'], ['cyber', 'ink'],
   ['sunset', 'apricot'], ['jaipur', 'bloom'], ['tide', 'silk']
 ]);
 
@@ -77,7 +77,7 @@ export function selection({ wallpaper, wallStrength, customWallpaper }) {
     /^data:image\/(jpeg|png|webp);base64,[a-zA-Z0-9+/]+={0,2}$/.test(customWallpaper);
   const design = valid
     ? { id: 'custom', name: 'Your photo', art: 'url("' + customWallpaper + '")', strength: 78, night: .64 }
-    : designs.get(replacements.get(wallpaper) || wallpaper) || designs.get('mist');
+    : designs.get(replacements.get(wallpaper) || wallpaper) || designs.get('chai');
   const strength = Number.isFinite(wallStrength) && !design.color
     ? Math.min(100, Math.max(5, wallStrength)) : design.strength;
   return { ...design, strength, photo: valid ? customWallpaper : '' };

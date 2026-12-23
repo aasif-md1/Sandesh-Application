@@ -314,7 +314,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
     }
   }
 
-  async function* historyPages(target, running) {
+  async function* historyPages(target, running, alreadySaved) {
     for await (const page of historyRows(running)) {
       const items = [];
       let skipped = 0;
@@ -322,6 +322,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
         if (!running()) return;
         const r = row.ratchet;
         if (row.deleted || r?.v !== 2 || r.device === target || r.boxes?.some(b => b.to === target)) continue;
+        if (alreadySaved?.(row._id, r.proof)) continue;
         let content;
         try { content = await open(row); } catch { skipped++; continue; }
         if (content.inaccessible) { skipped++; continue; }
@@ -378,6 +379,18 @@ export function createTransport(identity, pin, request, store = browserStore) {
     });
   }
 
+  // Keep the account-bound Google grant and backup index off the server.
+  function driveState(change) {
+    return lock(async () => {
+      const id = scope + ':drive';
+      const { historyKey } = await store.get(scope);
+      const sealed = await store.get(id);
+      const state = sealed ? await unpack(historyKey, id, sealed) : {};
+      if (change) await store.setMany([[id, await pack(historyKey, id, change(state))]]);
+      return state;
+    });
+  }
+
   // Only IDs and flags are needed to organize the inbox. Keep even this
   // metadata encrypted on this browser. Read-modify-write under the tab lock.
   function organizer(change) {
@@ -414,6 +427,6 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id))]));
   }
 
-  return { start, seal, open, receive, unlink, organizer, previews, forget, wallpaper, historyRows, historyPages, importHistory, authorize,
+  return { start, driveState, seal, open, receive, unlink, organizer, previews, forget, wallpaper, historyRows, historyPages, importHistory, authorize,
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

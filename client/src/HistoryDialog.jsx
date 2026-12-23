@@ -29,7 +29,7 @@ export default function HistoryDialog({ sync, controller }) {
         <h3>Open Sandesh on your old device</h3>
         <p>Enter this code there to bring your messages, photos and voice notes here. Keep both screens open.</p>
         <output className="history-code">{code.slice(0,4)} {code.slice(4)}</output>
-        <small>Valid for 3 minutes. Never send this code to anyone. You can also sync later in Settings → Account.</small>
+        <small>Valid for 3 minutes. Never send this code to anyone. You can also sync later or restore a Google Drive backup in Settings → Account.</small>
       </>}
       {state === 'approve' && <form onSubmit={e => { e.preventDefault(); controller.approve(value); }}>
         <p>Another device wants a copy of your chats. Continue only if you started this sync yourself.</p>

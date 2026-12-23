@@ -1,4 +1,5 @@
 import { clustered, rateStore } from './cloud.js';
+import { attachDrive } from './drive.js';
 import { settle } from './delivery.js';
 import { attachDevices } from './devices.js';
 import { deliverArchive } from './history.js';
@@ -100,6 +101,7 @@ api.patch('/me/activity', limit(30), wrap(async (req, res) => {
   res.json({ hidden });
 }));
 attachDevices(api, wrap, limit);
+attachDrive(api, limit);
 api.post('/me/browser', limit(15), wrap(async (req, res) => {
   const { browser, loginHash, wrappedRecovery, authorization } = req.body || {};
   if (!hexKey(browser) || !hexKey(loginHash) || typeof wrappedRecovery !== 'string' ||

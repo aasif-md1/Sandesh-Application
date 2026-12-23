@@ -3,6 +3,7 @@ import { sealCode, openCode, wrapRecovery, recoverHere } from '../../client/src/
 import { historySync } from '../../client/src/sync.js';
 import { firstUnread, parseContact, selectChats, updateFlags, toggleStar, parts, preview } from '../../client/src/inbox.js';
 import { signature, newRecoveryCode, makeIdentity, unlockIdentity, recoveryKey } from '../../client/src/crypto.js';
+import { uploadDrive, restoreDrive } from '../../client/src/drive.js';
 import { createBackup, restoreBackup } from '../../client/src/backup.js';
 import { createTransport } from '../../client/src/ratchet.js';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -480,6 +481,46 @@ export function runChatTests(mongo) {
         assert.equal((await restoreBackup(owner, other, file)).count, 1);
         assert.equal((await other.open(photo)).image, image);
         assert.equal((await restoreBackup(owner, other, file)).count, 0);
+      });
+      await t.test('Drive saves only encrypted batches, restores to another device and never replaces a good copy', async () => {
+        const owner = keys.get(alice._id);
+        const files = [];
+        const drive = {
+          list: async prefix => files.filter(file => file.name.startsWith(prefix)),
+          upload: async (name, data) => {
+            const file = { name, data, id: String(files.length), version: '1' };
+            files.push(file);
+            return file;
+          },
+          download: async file => new Blob([file.data])
+        };
+        assert.equal((await request('/me/drive')).status, 401);
+        assert.equal((await request('/me/drive', alice)).status, 200);
+        assert.equal((await request('/me/drive/token', alice, { code: 'fake' })).status, 403);
+        const backup = await uploadDrive(owner, resumed, drive);
+        assert.ok(backup.count >= 3);
+        const saved = files.length;
+        assert.ok(!files.some(f => f.name.includes(owner.uid) || Buffer.from(f.data).includes('Photo to sync')));
+        assert.equal((await uploadDrive(owner, resumed, drive, backup.index)).count, 0);
+        assert.equal((await uploadDrive(owner, resumed, drive)).count, 0);
+        assert.equal(files.length, saved);
+        await resumed.driveState(() => ({ grant: 'test-grant', index: backup.index }));
+        assert.equal((await resumed.driveState()).grant, 'test-grant');
+        assert.ok(!JSON.stringify([...stores.get(alice).values()]).includes('test-grant'));
+        await other.forget(photoRow._id);
+        await other.forget(voiceRow._id);
+        await assert.rejects(restoreDrive(keys.get(bob._id), other, drive), /empty/);
+        const damaged = { ...drive, download: async () => new Blob(['damaged']) };
+        assert.equal((await restoreDrive(owner, other, damaged)).failed, saved);
+        const restored = await restoreDrive(owner, other, drive);
+        assert.equal(restored.count, 2);
+        assert.equal((await restoreDrive(owner, other, drive)).count, 0);
+        const fresh = await link(alice, receivedStore);
+        const rows = (await request(path, alice)).result;
+        assert.equal((await fresh.open(rows.find(r => r._id === photoRow._id))).image, image);
+        assert.deepEqual((await fresh.open(rows.find(r => r._id === voiceRow._id))).voice, voice);
+        await assert.rejects(uploadDrive(owner, resumed, { ...drive, list: async () => [], upload: async () => { throw Error('offline'); } }), /offline/);
+        assert.equal(files.length, saved);
       });
       const multi = await encryptFor(bob, dm, { text: 'three' });
       assert.equal(multi.ratchet.boxes.length, 2);

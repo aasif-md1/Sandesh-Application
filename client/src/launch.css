@@ -1,0 +1,27 @@
+#session { display: contents; }
+.launch {
+  position: fixed; inset: 0; z-index: 20000; overflow: hidden;
+  display: grid; place-items: center; color: #113c3c; background: #f8fbfa;
+  animation: launch-fade .47s 1.19s cubic-bezier(.55,0,.28,1) both;
+}
+[data-theme="dark"] .launch { color: #e3faf5; background: #0f1b1d; }
+.launch-brand {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  animation: launch-zoom .59s 1.08s cubic-bezier(.64,0,.52,1) both;
+}
+.launch-bird { animation: launch-arrive .84s cubic-bezier(.2,.72,.24,1) both; }
+.launch-bird img { display: block; }
+.launch-brand span {
+  font: 750 clamp(36px, 8vw, 47px)/1.05 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
+  letter-spacing: -.055em;
+  animation: launch-title .54s .41s cubic-bezier(.18,.8,.28,1) both;
+}
+@keyframes launch-arrive {
+  0% { opacity: 0; transform: translateY(36px) scale(.74); }
+  45% { opacity: 1; transform: translateY(24px) scale(1.035); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes launch-title { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes launch-zoom { from { transform: scale(1); } to { transform: scale(3.1); } }
+@keyframes launch-fade { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .launch { display: none; } }

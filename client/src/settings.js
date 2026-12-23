@@ -4,7 +4,8 @@ const DEF = {
   theme: 'light',
   accent: 'teal',
   size: 'md',
-  wallpaper: 'mist',
+  wallpaper: 'chai',
+  wallpaperVersion: 2,
   customWallpaper: '',
   enterSend: true,
   sound: true,
@@ -29,6 +30,9 @@ export function useSettings() {
     // Adopt the new brand for the former default. Emerald remains selectable as green.
     const accent = saved?.accent === 'emerald' ? DEF.accent : saved?.accent || DEF.accent;
     const settings = { ...DEF, ...saved, accent };
+    if (!saved?.wallpaperVersion && saved?.wallpaper === 'mist' && saved.wallStrength == null) {
+      settings.wallpaper = DEF.wallpaper;
+    }
     return preview ? { ...settings, theme: requestedTheme, accent: DEF.accent } : settings;
   });
 
