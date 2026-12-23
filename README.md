@@ -47,7 +47,7 @@ Clerk adds the environment prefix to development emails. The [production instanc
 
 ## Vercel test deployment
 
-[Sandesh on Vercel](https://sandesh-chat-omega.vercel.app) uses a separate Atlas database. Vercel CLI uploads the staged application files directly. A Git push alone does not update this project until a Git integration is configured. Keep local data, backups and secrets out of both deployment and Git.
+[Sandesh on Vercel](https://sandesh-chat-omega.vercel.app) uses a separate Atlas database. The Vercel project `sandesh-chat` is connected to [aasif-md1/Sandesh-Application](https://github.com/aasif-md1/Sandesh-Application). A push to `main` triggers a production deployment of the frontend and API. Keep local data, backups and secrets out of both deployment and Git.
 
 The one-time import in `server/scripts/migrate-cloud.mjs` is separate from deployment. Use **Sign in with a Gmail code** and the original saved recovery key on the hosted origin. Browser sessions and device prekeys are not transferred. Conversations with no remaining authorized member are kept as sealed original records in `sandesh_legacy_archives`, outside the searchable inbox. Do not attach them to an account just because it reuses an old name.
 
@@ -55,7 +55,8 @@ Keep the original Windows profile, `server/data/history.dpapi`, the local databa
 
 - Vercel serves `client/dist` and routes HTTP API traffic to `api/live.mjs`. The Socket.IO client uses WebSocket transport directly on `/api/live` without a trailing slash. Fluid compute can close connections after 300 seconds. The app reconnects, but interrupted history transfers may require a retry.
 - The linked Vercel environment has `MONGODB_URI` from the Atlas marketplace installation, `CLIENT_URL`, `CLERK_PUBLISHABLE_KEY` and a sensitive `CLERK_SECRET_KEY`. `SANDESH_STAGE=testing` permits the development Clerk instance on this Vercel test site. It is not a production identity provider. For public release use verified domains, production keys, an updated CSP and live email configuration, and remove the testing flag.
-- From the linked repo run `node scripts/stage-vercel.mjs` and then `vercel deploy --cwd .sandesh-deploy/site --prod`. Only stage source and public assets. Check `/api/health` and `/api/config` after deploying.
+- Run `npm test` and `npm run build` before pushing. After `git push origin main`, check that the production deployment is ready and its GitHub commit matches `git rev-parse HEAD`. Verify `/api/health` and `/api/config` on the live site.
+- For a manual deployment if Git integration is unavailable, run `node scripts/stage-vercel.mjs` followed by `vercel deploy --cwd .sandesh-deploy/site --prod` from the linked repository. This publishes the local staged copy directly.
 - For a local integration run, set `SANDESH_CLUSTER=1` for `npm --prefix server run test:mongo`. This uses two test processes, a disposable replica set and a mail stub. It does not access the Vercel database.
 
 ## Upgrading an existing installation
