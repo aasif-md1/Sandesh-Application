@@ -1,121 +1,153 @@
 #session { display: contents; }
+
 .launch {
-  --head: #007978;
-  --wing: #00b89e;
-  --tail: #6cde9c;
-  --paper: #fbfaf5;
-  --haze: #daf6eb;
-  --sweep: cubic-bezier(.68, 0, .32, 1);
-  --settle: cubic-bezier(.18, .8, .22, 1);
+  --paper: #fffefa;
+  --paper-edge: #e9e5d9;
+  --studio: #f9fbf7;
+  --reflected: #d8efe9;
+  --shadow: #073e4230;
   position: fixed;
   inset: 0;
   z-index: 20000;
   overflow: hidden;
-  color: #103b39;
-  background: var(--tail);
-  animation: launch-sweep .53s 1.79s var(--sweep) both;
-}
-[data-theme="dark"] .launch {
-  --head: #30bbb8;
-  --wing: #39d8b8;
-  --tail: #91edbb;
-  --paper: #0b191d;
-  --haze: #123a3c;
-  color: #edfffa;
-  background: #177878;
-}
-.launch-wake, .launch-paper {
-  position: absolute;
-  inset: 0;
-  background: var(--wing);
-  animation: launch-sweep .55s 1.69s var(--sweep) both;
-}
-.launch-paper {
   display: grid;
   place-items: center;
-  background: radial-gradient(ellipse 68% 75% at 16% 108%, var(--haze), transparent),
-    radial-gradient(ellipse 62% 84% at 100% -20%, var(--haze), transparent), var(--paper);
-  animation-delay: 1.59s;
+  background: radial-gradient(ellipse 74% 82% at 50% 34%, var(--studio) 32%, var(--reflected) 116%);
+  color: #0d3838;
+  cursor: default;
+  user-select: none;
+  animation: post-reveal .37s 2s cubic-bezier(.33,0,.2,1) both;
 }
-.launch-brand {
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  transform-origin: 50% 33%;
-  animation: launch-takeoff .58s 1.43s cubic-bezier(.74, 0, .54, 1) both;
+[data-theme="dark"] .launch {
+  --paper: #142e32;
+  --paper-edge: #25454a;
+  --studio: #103337;
+  --reflected: #061115;
+  --shadow: #0007;
+  color: #edfffa;
 }
-.launch-flight { position: relative; width: clamp(88px, 13vmin, 118px); }
-.launch-trail {
+
+/* One em is the width of the envelope. All three planes use the same
+   coordinate system so the letter stays inside the pocket on small screens. */
+.post-scene {
+  position: relative;
+  font-size: clamp(154px, min(68vw, 43vh), 320px);
+  width: 1em;
+  height: .65em;
+  animation: post-arrive .63s cubic-bezier(.17,.8,.23,1) both;
+}
+.post-back, .post-front {
   position: absolute;
-  width: 760%;
-  height: 300%;
-  left: -330%;
-  top: -100%;
-  fill: none;
-  stroke: var(--wing);
-  stroke-width: 2.8;
-  stroke-linecap: round;
-  stroke-dasharray: 1;
-  animation: launch-trace .97s ease-in-out both;
+  inset: 0;
+  animation: post-release 1.6s both;
 }
-.launch-bird {
+.post-back {
+  border-radius: .044em;
+  background: linear-gradient(#045957, #013d42 40%, #007373);
+  box-shadow: 0 .12em .21em -.05em var(--shadow), 0 .033em .055em -.012em var(--shadow);
+}
+.post-front { z-index: 2; }
+.post-lid, .post-pocket, .post-lid svg {
   display: block;
+  position: absolute;
+  top: 0;
   width: 100%;
-  overflow: visible;
-  fill: var(--head);
-  animation: launch-land .74s .18s var(--settle) both;
+  height: auto;
 }
-.launch-feathers, .launch-wing {
-  transform-origin: 82% 52%;
-  animation: launch-fold .76s .24s var(--settle) both;
+.post-lid {
+  height: .4em;
+  transform-origin: 50% 0;
 }
-.launch-wing { fill: var(--wing); animation: launch-flap .86s .23s var(--settle) both; }
-.launch-name {
-  overflow: hidden;
-  padding: 0 .1em;
-  font: 760 clamp(40px, 8vmin, 54px)/1.16 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
-  letter-spacing: -.055em;
-  animation: launch-leave .3s 1.47s ease-in both;
+.post-lid.outside {
+  filter: drop-shadow(0 .018em .019em #00303345);
+  animation: post-lift .27s .34s cubic-bezier(.52,0,.85,.48) both;
 }
-.launch-name span {
-  display: inline-block;
-  animation: launch-letter .5s calc(.57s + var(--i) * .044s) var(--settle) both;
+.post-lid.inside { animation: post-open .33s .61s cubic-bezier(.13,.53,.32,1) both; }
+.post-foil {
+  position: absolute;
+  inset: .073em auto auto .407em;
+  width: .186em;
+  height: .186em;
+  background: linear-gradient(115deg, #92edd2 25%, #fffde9 45%, #b4ffe1 60%, #fcfff1 80%);
+  background-size: 260% 100%;
+  mask: url('/sandesh.svg?v=9') center / contain no-repeat;
+  animation: post-polish .55s ease-out both;
 }
-@keyframes launch-trace {
-  from { stroke-dashoffset: 1; opacity: 0; }
-  42% { opacity: .7; }
-  to { stroke-dashoffset: -1; opacity: 0; }
+
+.post-letter {
+  position: absolute;
+  z-index: 1;
+  inset: .033em .042em;
+  display: grid;
+  place-items: center;
+  animation: post-draw 1.45s both;
 }
-@keyframes launch-land {
-  0% { opacity: 0; transform: translate(-136%, 38%) rotate(-32deg) scale(.23); }
-  24% { opacity: 1; }
-  68% { transform: translate(2%, -4%) rotate(4deg) scale(1.03); }
-  100% { transform: none; }
+.post-paper {
+  position: absolute;
+  inset: 0;
+  border-radius: .032em;
+  background: linear-gradient(150deg, #ffffff0a, transparent 60%), var(--paper);
+  box-shadow: inset 0 0 0 1px var(--paper-edge), 0 .012em .018em #00242418, 0 .08em .17em -.04em var(--shadow);
+  animation: post-expand .57s 1.61s cubic-bezier(.64,0,.45,1) both;
 }
-@keyframes launch-fold {
-  from { transform: rotate(-42deg) scale(.55); }
-  66% { transform: rotate(5deg); }
+.post-signature {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: .032em;
+  animation: post-focus .59s 1.62s cubic-bezier(.62,0,.38,1) both;
+}
+.post-signature img {
+  display: block;
+  width: .183em;
+  height: .183em;
+}
+.post-signature span {
+  font: 740 .148em/1.16 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
+  letter-spacing: -.058em;
+  padding-right: .06em;
+  animation: post-name .49s .92s cubic-bezier(.18,.75,.25,1) both;
+}
+
+@keyframes post-arrive {
+  from { opacity: 0; transform: translateY(28%) rotate(-10deg) scale(.76); }
+  38% { opacity: 1; }
   to { transform: none; }
 }
-@keyframes launch-flap {
-  0% { transform: rotate(42deg) scaleY(.28); }
-  49% { transform: rotate(-16deg) scaleY(.9); }
-  76% { transform: rotate(6deg) scaleY(1.06); }
-  100% { transform: none; }
+@keyframes post-polish { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes post-lift {
+  from { transform: perspective(2.2em) rotateX(0deg); }
+  to { transform: perspective(2.2em) rotateX(90deg); }
 }
-@keyframes launch-letter {
-  from { transform: translateY(110%) rotate(9deg); }
-  to { transform: none; }
+@keyframes post-open {
+  from { transform: perspective(2.2em) rotateX(90deg); }
+  to { transform: perspective(2.2em) rotateX(178deg); }
 }
-@keyframes launch-leave { to { opacity: 0; transform: translateY(20%); } }
-@keyframes launch-takeoff {
-  0% { transform: none; }
-  28% { transform: scale(.94); }
-  100% { transform: translate(23%, -24%) rotate(12deg) scale(14); }
+@keyframes post-release {
+  0%, 24% { transform: none; animation-timing-function: ease-in-out; }
+  48% { transform: translateY(14%); animation-timing-function: cubic-bezier(.46,0,.58,1); }
+  85% { opacity: 1; }
+  100% { transform: translate(4%, 225%) rotate(7deg); opacity: 0; }
 }
-/* Peel back three nested curves, echoing the edge of the wing. */
-@keyframes launch-sweep {
-  from { clip-path: ellipse(155% 160% at 95% -12%); }
-  to { clip-path: ellipse(0% 0% at 95% -12%); }
+@keyframes post-draw {
+  0%, 26% { transform: none; animation-timing-function: ease-in-out; }
+  46% { transform: translateY(6%); animation-timing-function: cubic-bezier(.35,0,.22,1); }
+  73% { transform: translateY(-28%) rotate(-3deg); animation-timing-function: cubic-bezier(.3,0,.22,1); }
+  100% { transform: scale(1.12); }
 }
+@keyframes post-name {
+  from { clip-path: inset(0 100% 0 0); transform: translateX(-8%); }
+  to { clip-path: inset(0); transform: none; }
+}
+@keyframes post-expand {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.25); }
+  100% { transform: scale(18); }
+}
+@keyframes post-focus {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+@keyframes post-reveal { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .launch { display: none; } }
