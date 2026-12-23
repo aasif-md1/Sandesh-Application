@@ -1,153 +1,67 @@
 #session { display: contents; }
 
 .launch {
-  --paper: #fffefa;
-  --paper-edge: #e9e5d9;
-  --studio: #f9fbf7;
-  --reflected: #d8efe9;
-  --shadow: #073e4230;
+  --mark-size: 1.3em;
+  --unfold: .76s .34s cubic-bezier(.65, 0, .16, 1) both;
   position: fixed;
   inset: 0;
   z-index: 20000;
+  display: grid;
+  place-items: center;
   overflow: hidden;
-  display: grid;
-  place-items: center;
-  background: radial-gradient(ellipse 74% 82% at 50% 34%, var(--studio) 32%, var(--reflected) 116%);
-  color: #0d3838;
-  cursor: default;
   user-select: none;
-  animation: post-reveal .37s 2s cubic-bezier(.33,0,.2,1) both;
+  background: #fafbf9;
+  color: #103436;
+  animation: launch-dismiss .39s 1.55s ease-in-out both;
 }
-[data-theme="dark"] .launch {
-  --paper: #142e32;
-  --paper-edge: #25454a;
-  --studio: #103337;
-  --reflected: #061115;
-  --shadow: #0007;
-  color: #edfffa;
-}
+[data-theme="dark"] .launch { background: #0d191d; color: #eff9f7; }
 
-/* One em is the width of the envelope. All three planes use the same
-   coordinate system so the letter stays inside the pocket on small screens. */
-.post-scene {
-  position: relative;
-  font-size: clamp(154px, min(68vw, 43vh), 320px);
-  width: 1em;
-  height: .65em;
-  animation: post-arrive .63s cubic-bezier(.17,.8,.23,1) both;
+.launch-lockup {
+  font: 740 min(12vw, 17vh, 66px)/1.15 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
+  letter-spacing: -.055em;
+  animation: launch-zoom .51s 1.43s cubic-bezier(.47, 0, .32, 1) both;
 }
-.post-back, .post-front {
-  position: absolute;
-  inset: 0;
-  animation: post-release 1.6s both;
-}
-.post-back {
-  border-radius: .044em;
-  background: linear-gradient(#045957, #013d42 40%, #007373);
-  box-shadow: 0 .12em .21em -.05em var(--shadow), 0 .033em .055em -.012em var(--shadow);
-}
-.post-front { z-index: 2; }
-.post-lid, .post-pocket, .post-lid svg {
-  display: block;
-  position: absolute;
-  top: 0;
-  width: 100%;
-  height: auto;
-}
-.post-lid {
-  height: .4em;
-  transform-origin: 50% 0;
-}
-.post-lid.outside {
-  filter: drop-shadow(0 .018em .019em #00303345);
-  animation: post-lift .27s .34s cubic-bezier(.52,0,.85,.48) both;
-}
-.post-lid.inside { animation: post-open .33s .61s cubic-bezier(.13,.53,.32,1) both; }
-.post-foil {
-  position: absolute;
-  inset: .073em auto auto .407em;
-  width: .186em;
-  height: .186em;
-  background: linear-gradient(115deg, #92edd2 25%, #fffde9 45%, #b4ffe1 60%, #fcfff1 80%);
-  background-size: 260% 100%;
-  mask: url('/sandesh.svg?v=9') center / contain no-repeat;
-  animation: post-polish .55s ease-out both;
-}
-
-.post-letter {
-  position: absolute;
-  z-index: 1;
-  inset: .033em .042em;
-  display: grid;
-  place-items: center;
-  animation: post-draw 1.45s both;
-}
-.post-paper {
-  position: absolute;
-  inset: 0;
-  border-radius: .032em;
-  background: linear-gradient(150deg, #ffffff0a, transparent 60%), var(--paper);
-  box-shadow: inset 0 0 0 1px var(--paper-edge), 0 .012em .018em #00242418, 0 .08em .17em -.04em var(--shadow);
-  animation: post-expand .57s 1.61s cubic-bezier(.64,0,.45,1) both;
-}
-.post-signature {
-  position: relative;
+.launch-brand {
   display: flex;
   align-items: center;
-  gap: .032em;
-  animation: post-focus .59s 1.62s cubic-bezier(.62,0,.38,1) both;
+  gap: .1em;
+  animation: launch-align var(--unfold);
 }
-.post-signature img {
-  display: block;
-  width: .183em;
-  height: .183em;
+.launch-brand .app-mark {
+  width: var(--mark-size);
+  height: var(--mark-size);
+  animation: launch-mark .42s cubic-bezier(.2, .76, .18, 1) both, launch-fit var(--unfold);
 }
-.post-signature span {
-  font: 740 .148em/1.16 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
-  letter-spacing: -.058em;
-  padding-right: .06em;
-  animation: post-name .49s .92s cubic-bezier(.18,.75,.25,1) both;
+.launch-brand span {
+  padding-right: .055em;
+  animation: launch-name var(--unfold);
 }
 
-@keyframes post-arrive {
-  from { opacity: 0; transform: translateY(28%) rotate(-10deg) scale(.76); }
-  38% { opacity: 1; }
-  to { transform: none; }
+/* Centre the mark alone, then centre the whole wordmark as the name appears.
+   Both positions follow the actual font width, including while the font loads. */
+@keyframes launch-align {
+  from { transform: translateX(calc(50% - var(--mark-size) / 2)); }
+  to { transform: translateX(0); }
 }
-@keyframes post-polish { from { background-position: 100% 0; } to { background-position: 0 0; } }
-@keyframes post-lift {
-  from { transform: perspective(2.2em) rotateX(0deg); }
-  to { transform: perspective(2.2em) rotateX(90deg); }
+@keyframes launch-mark {
+  from { opacity: 0; transform: scale(.68); }
+  to { opacity: 1; transform: scale(1); }
 }
-@keyframes post-open {
-  from { transform: perspective(2.2em) rotateX(90deg); }
-  to { transform: perspective(2.2em) rotateX(178deg); }
+@keyframes launch-fit {
+  from { scale: 1.36; }
+  to { scale: 1; }
 }
-@keyframes post-release {
-  0%, 24% { transform: none; animation-timing-function: ease-in-out; }
-  48% { transform: translateY(14%); animation-timing-function: cubic-bezier(.46,0,.58,1); }
-  85% { opacity: 1; }
-  100% { transform: translate(4%, 225%) rotate(7deg); opacity: 0; }
+@keyframes launch-name {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
 }
-@keyframes post-draw {
-  0%, 26% { transform: none; animation-timing-function: ease-in-out; }
-  46% { transform: translateY(6%); animation-timing-function: cubic-bezier(.35,0,.22,1); }
-  73% { transform: translateY(-28%) rotate(-3deg); animation-timing-function: cubic-bezier(.3,0,.22,1); }
-  100% { transform: scale(1.12); }
+@keyframes launch-zoom {
+  from { transform: scale(1); opacity: 1; }
+  25% { opacity: 1; }
+  to { transform: scale(1.48); opacity: 0; }
 }
-@keyframes post-name {
-  from { clip-path: inset(0 100% 0 0); transform: translateX(-8%); }
-  to { clip-path: inset(0); transform: none; }
+@keyframes launch-dismiss {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
-@keyframes post-expand {
-  0% { transform: scale(1); }
-  35% { transform: scale(1.25); }
-  100% { transform: scale(18); }
-}
-@keyframes post-focus {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.14); opacity: 1; }
-  100% { transform: scale(2.6); opacity: 0; }
-}
-@keyframes post-reveal { to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .launch { display: none; } }
