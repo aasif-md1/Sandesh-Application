@@ -1,67 +1,12 @@
 #session { display: contents; }
 
 .launch {
-  --mark-size: 1.3em;
-  --unfold: .76s .34s cubic-bezier(.65, 0, .16, 1) both;
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
   z-index: 20000;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
   user-select: none;
-  background: #fafbf9;
-  color: #103436;
-  animation: launch-dismiss .39s 1.55s ease-in-out both;
-}
-[data-theme="dark"] .launch { background: #0d191d; color: #eff9f7; }
-
-.launch-lockup {
-  font: 740 min(12vw, 17vh, 66px)/1.15 'Bricolage Grotesque Variable', 'DM Sans Variable', sans-serif;
-  letter-spacing: -.055em;
-  animation: launch-zoom .51s 1.43s cubic-bezier(.47, 0, .32, 1) both;
-}
-.launch-brand {
-  display: flex;
-  align-items: center;
-  gap: .1em;
-  animation: launch-align var(--unfold);
-}
-.launch-brand .app-mark {
-  width: var(--mark-size);
-  height: var(--mark-size);
-  animation: launch-mark .42s cubic-bezier(.2, .76, .18, 1) both, launch-fit var(--unfold);
-}
-.launch-brand span {
-  padding-right: .055em;
-  animation: launch-name var(--unfold);
-}
-
-/* Centre the mark alone, then centre the whole wordmark as the name appears.
-   Both positions follow the actual font width, including while the font loads. */
-@keyframes launch-align {
-  from { transform: translateX(calc(50% - var(--mark-size) / 2)); }
-  to { transform: translateX(0); }
-}
-@keyframes launch-mark {
-  from { opacity: 0; transform: scale(.68); }
-  to { opacity: 1; transform: scale(1); }
-}
-@keyframes launch-fit {
-  from { scale: 1.36; }
-  to { scale: 1; }
-}
-@keyframes launch-name {
-  from { clip-path: inset(0 100% 0 0); }
-  to { clip-path: inset(0); }
-}
-@keyframes launch-zoom {
-  from { transform: scale(1); opacity: 1; }
-  25% { opacity: 1; }
-  to { transform: scale(1.48); opacity: 0; }
-}
-@keyframes launch-dismiss {
-  from { opacity: 1; }
-  to { opacity: 0; }
+  touch-action: manipulation;
 }
 @media (prefers-reduced-motion: reduce) { .launch { display: none; } }
