@@ -290,7 +290,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
           const disk = await unpack(historyKey, [history(row._id), row.ratchet.proof], blob);
           if (disk.binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) { skipped++; continue; }
           saved.push(row._id);
-          onSaved(row, content);
+          if (!disk.removedHere) onSaved(row, content);
         } catch { skipped++; }
       }
       if (saved.length && running()) await request('/me/delivery', { ...credentials, saved });
@@ -325,6 +325,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
         if (alreadySaved?.(row._id, r.proof)) continue;
         let content;
         try { content = await open(row); } catch { skipped++; continue; }
+        if (content.removedHere) continue;
         if (content.inaccessible) { skipped++; continue; }
         const item = { id: row._id, room: row.room, from: row.sender._id, reply: row.replyTo?._id, proof: r.proof, content };
         if (content.image || content.voice) yield { items: [item], skipped: 0 };
@@ -423,10 +424,34 @@ export function createTransport(identity, pin, request, store = browserStore) {
     }));
   }
 
+  // Keep only the authenticated binding so a concurrent delivery can still
+  // finish its acknowledgement without bringing the message back.
+  function removeHere(room, id, proof) {
+    return lock(async () => {
+      const { historyKey } = await store.get(scope);
+      const key = scope + ':organizer';
+      const previous = await store.get(key);
+      const data = previous ? await unpack(historyKey, key, previous) : {};
+      const flags = data[room] ||= {};
+      flags.removed = [...new Set([...(flags.removed || []), id])];
+      flags.stars = flags.stars?.filter(star => star !== id);
+      const entries = [[key, await pack(historyKey, key, data)],
+        [snippet(id), await pack(historyKey, [snippet(id), room], '')]];
+      const saved = await store.get(history(id));
+      if (saved) {
+        const context = [history(id), proof];
+        const { binding } = await unpack(historyKey, context, saved);
+        entries.push([history(id), await pack(historyKey, context, {binding, removedHere:true})]);
+      }
+      await store.setMany(entries);
+      return data;
+    });
+  }
+
   function forget(id) {
     return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id))]));
   }
 
-  return { start, driveState, seal, open, receive, unlink, organizer, previews, forget, wallpaper, historyRows, historyPages, importHistory, authorize,
+  return { start, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

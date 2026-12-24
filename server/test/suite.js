@@ -587,6 +587,16 @@ export function runChatTests(mongo) {
       assert.deepEqual(await readAs(bob, note), saved);
       const resumed = await link(alice, stores.get(alice));
       assert.deepEqual((await resumed.open(note)).voice, voice);
+      await resumed.organizer(data => toggleStar(data, dm._id, note._id));
+      await resumed.removeHere(dm._id,note._id,note.ratchet.proof);
+      const afterDelete = await link(alice, stores.get(alice));
+      const flags = (await afterDelete.organizer())[dm._id];
+      assert.ok(flags.removed.includes(note._id));
+      assert.ok(!flags.stars?.includes(note._id));
+      const erased = await afterDelete.open(note);
+      assert.ok(erased.removedHere && !erased.voice);
+      assert.equal((await afterDelete.previews(inbox)).find(r=>r._id===dm._id).last.text,'');
+      assert.deepEqual((await readAs(bob,note)).voice,voice);
       if (!mongo) assert.ok(!(await readFile(file, 'utf8')).includes(voice.data));
     });
 
@@ -637,6 +647,20 @@ export function runChatTests(mongo) {
       const text = 'hi https://example.org/map. javascript:alert(1) https://user:pw@example.org/';
       assert.deepEqual(parts(text).filter(p => p.href).map(p => p.href), ['https://example.org/map']);
       assert.equal(parts(text).map(p => p.text).join(''), text);
+    });
+    await t.test('a full length text round-trips once and can be deleted locally by the sender', async () => {
+      const text = 'संदेश '.repeat(333) + 'OK';
+      assert.equal(text.length,2000);
+      const packet = await encryptFor(bob,dm,{text});
+      const inbound = announcement(a,alice);
+      const ack = await send(b,'message:send',packet);
+      assert.ok(ack.ok);
+      const [row] = await inbound;
+      assert.equal(row.createdAt,ack.createdAt);
+      const sender = transports.get(bob);
+      await sender.removeHere(dm._id,packet.messageId,packet.ratchet.proof);
+      assert.equal((await sender.open(row)).removedHere,true);
+      assert.equal((await readAs(alice,row)).text,text);
     });
     await t.test('large media queues page without losing older messages', async () => {
       const raw = Buffer.alloc(1200000);

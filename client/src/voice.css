@@ -3,7 +3,7 @@
 .cbox .hold-voice { touch-action:none; user-select:none; -webkit-touch-callout:none; position:relative; z-index:2; flex:none; }
 .cbox.capturing .hold-voice { box-shadow:0 5px 18px #00423e38; }
 /* Stay clear of Android's bottom-corner assistant gesture. */
-html[data-platform=android] .composer:has(.hold-voice) {
+html[data-platform=android] .main .composer {
   padding-inline-end:18px;
   padding-bottom:max(18px,env(safe-area-inset-bottom));
 }

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { api, identify, socket, errMsg, startupRead } from './api.js';
 import { useSettings } from './settings.js';
 import Auth, { AuthShell } from './Auth.jsx';
-import { clearTab, lastActivity, touchTab, idleLimit, listenForLock, resumeGuard } from './tabSession.js';
+import { clearTab, lastActivity, touchTab, lockDelay, listenForLock, resumeGuard } from './tabSession.js';
 import { del } from 'idb-keyval';
 import { Logo } from './ui.jsx';
 import '@fontsource-variable/dm-sans';
@@ -26,7 +26,8 @@ function App() {
   const [error, setError] = useState('');
   const [settings, setSettings] = useSettings();
   const initialPassword = useRef();
-  const previousAutoLock = useRef(settings.autoLock);
+  const policy = settings.autoLock && (settings.lockMinutes ?? 5);
+  const previousAutoLock = useRef(policy);
   const session = useRef(null);
   const openChats = identity => {
     session.current = resumeGuard();
@@ -64,8 +65,19 @@ function App() {
   useEffect(() => {
     if (!identity) return;
     const previous = previousAutoLock.current;
-    previousAutoLock.current = settings.autoLock;
-    if (!settings.autoLock) return;
+    previousAutoLock.current = policy;
+    if (!policy) return;
+    const idleLimit = lockDelay(policy);
+    if (!idleLimit) {
+      const hide = () => { if (document.hidden) lock(); };
+      document.addEventListener('visibilitychange', hide);
+      window.addEventListener('pagehide', lock);
+      hide();
+      return () => {
+        document.removeEventListener('visibilitychange', hide);
+        window.removeEventListener('pagehide', lock);
+      };
+    }
     let deadline = ((previous && lastActivity()) || touchTab()) + idleLimit, timer;
     function check() {
       clearTimeout(timer);
@@ -89,7 +101,7 @@ function App() {
       document.removeEventListener('visibilitychange', check);
       window.removeEventListener('pageshow', check);
     };
-  }, [identity, settings.autoLock]);
+  }, [identity, policy]);
   const expire = () => {
     del('sandesh:unlock').catch(() => {});
     socket.disconnect();
@@ -146,7 +158,7 @@ function App() {
   return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
     {identity?.uid === me._id
       ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
-      : <Encryption key={me._id} autoLock={settings.autoLock} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={openChats} logout={logout} />}
+      : <Encryption key={me._id} autoLock={policy} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={openChats} logout={logout} />}
   </Suspense>;
 }
 class AppBoundary extends Component {

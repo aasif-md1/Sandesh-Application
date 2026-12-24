@@ -3,7 +3,7 @@ import { receiptLabel } from './receipts.js';
 import { useState } from 'react';
 import { format } from 'date-fns';
 import {
-  Archive, ArchiveRestore, Bell, BellOff, Pin, PinOff, Mail, MailOpen, Star, StarOff,
+  LockKeyhole, LockKeyholeOpen, Archive, ArchiveRestore, Bell, BellOff, Pin, PinOff, Mail, MailOpen, Star, StarOff,
   Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
   Image as Photo, Link2, Mic, Loader2, X
 } from 'lucide-react';
@@ -19,11 +19,12 @@ export function RichText({ text }) {
     p.href ? <Outbound key={i} part={p}>{p.text}</Outbound> : p.text)}</span>;
 }
 
-export function ChatOptions({ keepArchived, title, flags, unread, change, close, mark, open }) {
+export function ChatOptions({ keepArchived, title, flags, unread, change, close, mark, open, toggleLock }) {
   const options = [
     [flags.pinned ? PinOff : Pin, flags.pinned ? 'Unpin chat' : 'Pin to top', () => change({ pinned: !flags.pinned })],
     [flags.muted ? Bell : BellOff, flags.muted ? 'Unmute notifications' : 'Mute notifications', () => change({ muted: !flags.muted })],
     [unread ? MailOpen : Mail, unread ? 'Mark as read' : 'Mark as unread', mark],
+    [flags.locked ? LockKeyholeOpen : LockKeyhole, flags.locked ? 'Remove chat lock' : 'Lock chat', toggleLock],
     [flags.archived ? ArchiveRestore : Archive, flags.archived ? 'Move to chats' : 'Archive chat', () => change({ archived: !flags.archived })]
   ];
   return <Modal title={title} onClose={close}>
@@ -35,9 +36,10 @@ export function ChatOptions({ keepArchived, title, flags, unread, change, close,
   </Modal>;
 }
 
-export function MessageOptions({ message, self, group, mine, starred, onStar, close, reply, forward, erase, notify }) {
+export function MessageOptions({ message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
+  const [deleting,setDeleting] = useState(false);
   const stage = self ? 'saved' : message.receipt || 'sent';
-  return <Modal title="Message" onClose={close}>
+  return <Modal title={deleting ? 'Delete message?' : 'Message'} onClose={close}>
     <div className="snippet message-summary">
       <b>{mine ? 'You' : message.sender.name}</b> <DateLabel date={message.createdAt} />
       <p dir="auto">{preview(message)}</p>
@@ -45,13 +47,19 @@ export function MessageOptions({ message, self, group, mine, starred, onStar, cl
         <Receipt stage={stage} group={group}/>{receiptLabel(stage, group)}
       </div>}
     </div>
-    <div className="action-list">
+    {deleting ? <div className="delete-choices">
+      <button onClick={removeHere}><Trash2 size={19}/><span><b>Delete for me</b>
+        <small>Remove from this device. Other devices and existing backups keep their copies.</small></span></button>
+      {mine && <button className="delete-everywhere" onClick={erase}><Trash2 size={19}/><span><b>Delete for everyone</b>
+        <small>{self ? 'Remove from your linked devices.' : 'Remove from this chat for all members.'} This can’t be undone.</small></span></button>}
+      <button className="cancel-delete" autoFocus onClick={close}>Cancel</button>
+    </div> : <div className="action-list">
       <button onClick={reply}><CornerUpLeft />Reply</button>
       {message.text && <button onClick={async () => { if (await copyText(message.text, notify)) close(); }}><Copy />Copy text</button>}
       <button onClick={onStar}>{starred ? <StarOff /> : <Star />}{starred ? 'Remove star' : 'Star message'}</button>
       <button onClick={forward}><Forward />Forward…</button>
-      {mine && <button className="destructive" onClick={erase}><Trash2 />Delete for everyone</button>}
-    </div>
+      <button className="destructive" onClick={() => setDeleting(true)}><Trash2 />Delete</button>
+    </div>}
   </Modal>;
 }
 

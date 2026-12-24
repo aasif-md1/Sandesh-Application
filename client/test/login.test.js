@@ -51,7 +51,7 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
   const { api } = await load('api.js');
   const { newRecoveryCode, makeIdentity, recoveryKey } = await load('crypto.js');
   const { clearTab, idleLimit, resumeGuard, saveUnlock, listenForLock } = await load('tabSession.js');
-  const { passwordProof, unlockDevice, resumeDevice } = await load('vault.js');
+  const { passwordProof, unlockDevice, resumeDevice, confirmDevicePassword } = await load('vault.js');
   const me = { _id: 'abcd'.repeat(6), username: 'maya' };
   const code = newRecoveryCode();
   const record = { ...await makeIdentity(me._id, await recoveryKey(code)), tag: 'ab'.repeat(32), resumeTag: 'c3'.repeat(32) };
@@ -167,6 +167,10 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
   await until(() => unlocked);
   assert.equal(unlocked.publicKey, record.publicKey);
   assert.equal($('input[name=devicePassword]'), null);
+  await assert.rejects(confirmDevicePassword(unlocked,password));
+  await confirmDevicePassword(unlocked,replacement);
+  window.localStorage.setItem('sandesh:activity:v2', String(Date.now()-90000));
+  assert.ok(await resumeDevice(me,record,3));
 
   unlocked = null;
   window.localStorage.setItem('sandesh:activity:v2', String(Date.now() - idleLimit));

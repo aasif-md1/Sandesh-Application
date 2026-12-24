@@ -7,6 +7,9 @@ import HistoryDialog from './HistoryDialog.jsx';
 import { useDriveBackup } from './DriveBackup.jsx';
 import { createTransport } from './ratchet.js';
 import { openArchive, unseal } from './crypto.js';
+import { ChatAccess } from './ChatAccess.jsx';
+import { arrivals, queueForRoom, visibleHistory } from './chatFlow.js';
+import './chatFlow.css';
 import { pin } from './vault.js';
 import { SafetyNumbers } from './Encryption.jsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -122,6 +125,8 @@ const view = (r, me) => {
   return { title: r.name, color: hashColor(r.name), avatar: null, peer: null };
 };
 
+const noStars = [];
+const scrollMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 const day = (d) => (isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'd MMMM yyyy'));
 const short = (d) => (isToday(d) ? format(d, 'HH:mm') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
 
@@ -157,6 +162,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [reply, setReply] = useState(null);
   const [conn, setConn] = useState(false);
   const [drafts, setDrafts] = useState({});
+  const [gate,setGate] = useState(null);
+  const [unlocked,setUnlocked] = useState(null);
+  const [outbox,setOutbox] = useState([]);
+  const queues = useRef(new Map());
+  const alive = useRef(true);
+  const awayRoom = useRef(null);
   const [outgoingVoice, setOutgoingVoice] = useState({});
   const [sending, setSending] = useState({});
   const [failed, setFailed] = useState({});
@@ -175,14 +186,67 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     toastTimer.current = setTimeout(() => setToast(''), 3500);
   };
 
+  const leavePrivate = () => {
+    setGate(null);
+    setUnlocked(null);
+    setActive(null);
+    setModal(null);
+    setForward(null);
+    setReply(null);
+    setLightbox(null);
+    setOptions(null);
+  };
+  useLayoutEffect(() => {
+    if (unlocked && (active !== unlocked || modal === 'settings' || modal === 'profile')) {
+      setUnlocked(null);
+      if (active === unlocked) { setActive(null); setReply(null); }
+    }
+    if (active && prefs[active]?.locked && unlocked !== active) leavePrivate();
+  }, [active,unlocked,modal,prefs]);
+  useEffect(() => {
+    alive.current = true;
+    const hide = () => {
+      if (!document.hidden) return;
+      setGate(null);
+      if (ref.current.prefs[ref.current.active]?.locked) leavePrivate();
+    };
+    document.addEventListener('visibilitychange',hide);
+    return () => { alive.current = false; document.removeEventListener('visibilitychange',hide); };
+  }, []);
+
   const savePrefs = async change => {
     try {
       const data = await transport.organizer(change);
       setPrefs(data);
       ref.current.prefs = data;
       if (change) channel.current?.postMessage('refresh');
+      return data;
     } catch { notify('Could not open chat preferences. Check storage on this device.'); }
   };
+  const removeHere = async (id,m) => {
+    try {
+      const data = await transport.removeHere(id,m._id,m.localProof);
+      ref.current.prefs = data;
+      setPrefs(data);
+      channel.current?.postMessage('refresh');
+      notify('Deleted on this device');
+    } catch { notify('Could not delete this message on this device.'); }
+  };
+  useLayoutEffect(() => {
+    const removed = new Set(Object.values(prefs).flatMap(p => p.removed || []));
+    if (!removed.size) return;
+    setForward(m => removed.has(m?._id) ? null : m);
+    setReply(m => removed.has(m?._id) ? null : m);
+    setMsgs(all => {
+      const next = {...all};
+      for (const [id,rows] of Object.entries(all)) {
+        if (rows?.some(m => removed.has(m._id))) {
+          next[id] = rows.map(m => removed.has(m._id) ? {_id:m._id,sender:m.sender,createdAt:m.createdAt,removedHere:true} : m);
+        }
+      }
+      return next;
+    });
+  }, [prefs]);
   const refreshHistory = () => {
     const id = ref.current.active;
     setMsgs(all => id ? { [id]: all[id] } : {});
@@ -283,6 +347,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const tombstones = useRef(new Set());
   const openMessage = async (row, history = false) => {
     const { ciphertext, ratchet, archive, text, image, ...meta } = row;
+    if (ref.current.prefs[row.room]?.removed?.includes(row._id)) return {...meta,removedHere:true};
+    if (ratchet) meta.localProof = ratchet.proof;
     if (row.deleted || tombstones.current.has(row._id)) {
       await transport.forget(row._id).catch(() => {});
       return { ...meta, deleted: true, replyTo: null };
@@ -314,9 +380,23 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       const data = [];
       const discarded = rows.filter(row => row.deleted && ref.current.prefs[id]?.stars?.includes(row._id));
       if (discarded.length) savePrefs(data => discarded.forEach(row => toggleStar(data, id, row._id, true)));
+      // Fully delivered history has no server body. Reuse only an already
+      // verified local copy with the same proof, sender, room and reply binding.
+      const cached = new Map((ref.current.msgs[id] || []).map(m => [m._id,m]));
+      const read = row => {
+        const m = cached.get(row._id);
+        if (!row.deleted && row.delivered && row.room === id && m?.localProof &&
+            m.localProof === row.ratchet?.proof && !m.deleted && !m.inaccessible &&
+            row.sender._id === m.sender._id && row.sender.publicKey === m.sender.publicKey &&
+            row.replyTo?._id === m.replyTo?._id && !tombstones.current.has(row._id) &&
+            !ref.current.prefs[id]?.removed?.includes(row._id)) {
+          return {...m, sender:row.sender, replyTo:row.replyTo, receipt:row.receipt, canConfirmView:row.canConfirmView};
+        }
+        return openMessage(row,true);
+      };
       // Bound concurrent crypto and photo work for long conversations.
       for (let i = 0; i < rows.length; i += 4) {
-        data.push(...await Promise.all(rows.slice(i, i + 4).map(row => openMessage(row, true))));
+        data.push(...await Promise.all(rows.slice(i, i + 4).map(read)));
       }
       for (const item of data) {
         if (tombstones.current.has(item._id)) Object.assign(item, { deleted: true, text: '', image: null, voice: null, replyTo: null });
@@ -331,18 +411,22 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             entries.set(id, { ...item, receipt: newerReceipt(previous, item.receipt) });
           } else entries.set(id, item);
         }
+        for (const mid of ref.current.prefs[id]?.removed || []) {
+          const m = entries.get(mid);
+          if (m) entries.set(mid,{_id:mid, sender:m.sender, createdAt:m.createdAt, removedHere:true});
+        }
         const merged = [...entries.values()]
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id));
         return { ...all, [id]: merged };
       });
       const latest = data.at(-1);
-      if (!cursor && latest && !latest.deleted && !latest.inaccessible) {
+      if (!cursor && latest && !latest.removedHere && !latest.deleted && !latest.inaccessible) {
         setRooms(list => list.map(room => room._id === id && room.last?.messageId === latest._id
           ? { ...room, last: { ...room.last, text: preview(latest) } } : room));
       }
       setFailed(v => ({ ...v, [id]: false }));
       setMore(m => ({ ...m, [id]: headers['x-sandesh-more'] === '1' || data.length === 40 }));
-      if (!cursor && ref.current.active === id && !document.hidden) markRead(id);
+      if (!cursor && ref.current.active === id && awayRoom.current !== id && !document.hidden) markRead(id);
     } catch (e) {
       setFailed(v => ({ ...v, [id]: true }));
       notify(errMsg(e));
@@ -350,21 +434,44 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   }, []);
 
   const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
-  const sendDraft = async (id, media, first = true) => {
+  const updatePending = (key,patch) => setOutbox(all => patch
+    ? all.map(m => m.key === key ? {...m,...patch} : m)
+    : all.filter(m => m.key !== key));
+
+  // Queue plaintext only in this component's memory. Each entry captures the
+  // exact room and quoted message at submit, independent of later navigation.
+  const sendDraft = (id, media, first = true) => {
+    const original = drafts[id];
+    if (media || original?.voice || original?.image || !original?.text?.trim())
+      return transmit(id,media,first,original,reply);
+    if (!socket.connected) return notify('Reconnect to send. Your draft is still here.');
+    const entry = {key:crypto.randomUUID(),room:id,text:original.text.trim(),quote:reply};
+    setOutbox(all => [...all,entry]);
+    setDrafts(all => ({...all,[id]:{}}));
+    setReply(null);
+    return queueForRoom(queues.current,id,async () => {
+      if (!alive.current) return;
+      const sent = await transmit(id,null,true,entry,entry.quote,entry.key);
+      updatePending(entry.key,sent ? null : {failed:true});
+    });
+  };
+
+  const transmit = async (id, media, first, original, quoted, key) => {
     if (media && ref.current.active !== id) return false;
     if (!socket.connected) return notify('Waiting for a connection. Your draft is kept while this screen is open.');
     if (pending.current.has(id)) return;
-    const original = drafts[id];
+    if (!key && queues.current.has(id)) return notify('Finish sending text before adding an attachment.');
     const draft = media || original;
     const text = draft?.text?.trim() || '';
     if (!text && !draft?.image && !draft?.voice) return;
     pending.current.add(id);
     if (draft.voice) setOutgoingVoice(v => ({ ...v, [id]: draft.voice }));
-    setSending(v => ({ ...v, [id]: true }));
+    if (!key) setSending(v => ({ ...v, [id]: true }));
     try {
       const room = ref.current.rooms.find(r => r._id === id);
-      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: first ? reply?._id : null });
-      if (!socket.connected || socket.auth?.uid !== identity.uid || (media && ref.current.active !== id)) return notify('Connection changed. Your draft was kept.');
+      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: first ? quoted?._id : null });
+      if (key) updatePending(key,{id:packet.messageId});
+      if (!alive.current || !socket.connected || socket.auth?.uid !== identity.uid || (media && ref.current.active !== id)) return notify('Connection changed. Your draft was kept.');
       const response = await socket.timeout(20000).emitWithAck('message:send', packet);
       if (!response?.ok) {
         loadRooms();
@@ -372,27 +479,35 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       }
       // The encrypted copy is already committed locally. The server ACK
       // supplies the canonical time, so the sender needn't wait for a queue round trip.
-      if (draft.voice && response.createdAt && ref.current.active === id) {
+      if (response.createdAt && ref.current.active === id) {
         const mid = packet.messageId;
-        const outgoing = { _id:mid, room:id, sender:me, text, voice:draft.voice,
-          createdAt:response.createdAt, replyTo:first && reply ? {_id:reply._id,sender:reply.sender} : null };
+        const outgoing = { _id:mid, room:id, sender:me, text, voice:draft.voice, image:draft.image, localProof:packet.ratchet?.proof,
+          createdAt:response.createdAt, replyTo:first && quoted ? {_id:quoted._id,sender:quoted.sender} : null };
         setMsgs(all => {
           const list = all[id] || [];
           if (tombstones.current.has(mid) || list.some(m => m._id === mid)) return all;
           const receipt = recentReceipts.current.get(mid) || 'sent';
-          return {...all, [id]:[...list,{ ...outgoing, receipt }]};
+          return {...all, [id]:[...list,{ ...outgoing, receipt }].sort((a,b) =>
+            a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id))};
         });
       }
       drive.schedule();
-      setDrafts(all => all[id] === original ? { ...all, [id]: {} } : all);
-      if (ref.current.active === id && first) setReply(null);
+      if (!key) setDrafts(all => {
+        const current = all[id];
+        if (!current) return all;
+        const remaining = current === original ? {} : {...current};
+        if (current.voice === draft.voice) delete remaining.voice;
+        if (current.image === draft.image) delete remaining.image;
+        return {...all,[id]:remaining};
+      });
+      if (!key && ref.current.active === id && first) setReply(current => current === quoted ? null : current);
       return true;
     } catch (e) {
       notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
     } finally {
       pending.current.delete(id);
       if (draft.voice) setOutgoingVoice(v => ({...v, [id]:null}));
-      setSending(v => ({ ...v, [id]: false }));
+      if (!key) setSending(v => ({ ...v, [id]: false }));
     }
   };
 
@@ -454,7 +569,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       const id = ref.current.active;
       if (!document.hidden) {
         schedule();
-        if (id) markRead(id);
+        if (id && awayRoom.current !== id) markRead(id);
       }
     };
     document.addEventListener('visibilitychange', visible);
@@ -574,7 +689,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     Object.entries(on).forEach(([e, f]) => socket.on(e, f));
     transport.start().then(async () => {
       if (!alive) return;
-      await savePrefs();
+      if (!await savePrefs()) throw new Error('Local privacy preferences unavailable.');
       if (!alive) return;
       controller.current = historySync(identity, transport, socket, setSync, () => {
         refreshHistory();
@@ -618,12 +733,20 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     };
   }, []);
 
-  const open = (id) => {
+  const open = (id, confirmed = false) => {
+    if (!started) return notify('Opening secure storage…');
+    if (ref.current.prefs[id]?.locked && !confirmed && unlocked !== id) {
+      setModal(null);
+      setGate({id,mode:'open'});
+      return;
+    }
+    if (confirmed) setUnlocked(id);
+    if (id !== active) awayRoom.current = null;
     setOpeningUnread(rooms.find(r => r._id === id)?.unread || 0);
     setActive(id);
     setReply(null);
     setModal(null);
-    if (msgs[id]) markRead(id);
+    if (msgs[id] && awayRoom.current !== id) markRead(id);
     fetchMsgs(id);
   };
 
@@ -659,7 +782,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     return () => { document.title = 'Sandesh'; };
   }, [totalUnread]);
 
-  const room = rooms.find((r) => r._id === active);
+  const room = (!prefs[active]?.locked || unlocked === active) && rooms.find((r) => r._id === active);
+  const visible = useMemo(() => visibleHistory(msgs[active],prefs[active]?.removed),[msgs[active],prefs[active]?.removed]);
+  const askLock = id => {
+    setOptions(null);
+    setGate({id,mode:prefs[id]?.locked ? 'remove' : 'lock'});
+  };
   const userPanel = modal === 'settings' || modal === 'profile';
   const roomPanel = modal === 'info' || modal === 'wallpaper';
   useEffect(() => {
@@ -787,7 +915,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           {list.map((r) => {
             const v = view(r, me);
             const flags = prefs[r._id] || {};
-            const t = names(r);
+            const t = flags.locked ? [] : names(r);
             const isOn = !v.self && v.peer && online.has(v.peer._id);
             return (
               <div key={r._id} className="chat-line">
@@ -809,7 +937,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
                 <span className="rmid">
                   <b><span dir="auto">{v.title}</span>{flags.muted && <BellOff size={13} aria-label="Muted" />}{flags.pinned && <PinIcon size={13} aria-label="Pinned" />}</b>
                   <small className={t.length ? 'typ' : ''}>
-                    {t.length
+                    {flags.locked ? <span className="private-label"><Lock size={12}/> Locked chat</span>
+                      : flags.removed?.includes(r.last?.messageId) ? 'Deleted on this device'
+                      : t.length
                       ? 'typing…'
                       : !settings.previews && r.last ? 'Message preview hidden'
                       : (drafts[r._id]?.text || drafts[r._id]?.image || drafts[r._id]?.voice) && r._id !== active
@@ -859,7 +989,17 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             key={room._id}
             room={room}
             me={me}
-            msgs={msgs[room._id]}
+            msgs={visible}
+            outbox={outbox.filter(m => m.room === active)}
+            discardPending={key => setOutbox(all => all.filter(m => m.key !== key))}
+            onAway={away => {
+              if (away) awayRoom.current = active;
+              else if (awayRoom.current === active) {
+                awayRoom.current = null;
+                if (!document.hidden) markRead(active);
+              }
+            }}
+            onRemove={m => removeHere(active,m)}
             openingUnread={openingUnread}
             hasMore={more[room._id]}
             onMore={() => fetchMsgs(room._id, msgs[room._id][0])}
@@ -877,8 +1017,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             wallpaper={chatWall || settings}
             reply={reply}
             setReply={setReply}
-            onBack={() => { setModal(null); setActive(null); }}
-            stars={prefs[active]?.stars || []}
+            onBack={() => { setModal(null); setReply(null); setActive(null); }}
+            stars={prefs[active]?.stars || noStars}
             onStar={id => savePrefs(data => toggleStar(data, room._id, id))}
             onForward={setForward}
             onInfo={() => togglePanel('info')}
@@ -899,7 +1039,15 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         )}
       </main>
 
-      {selectedRoom && <ChatOptions keepArchived={!android || settings.keepArchived} title={view(selectedRoom, me).title} flags={selectedFlags}
+      {gate && <ChatAccess key={gate.id} identity={identity} close={() => setGate(null)} gate={gate}
+        confirm={async () => {
+          setGate(null);
+          if (gate.mode === 'open') return open(gate.id,true);
+          const locked = gate.mode === 'lock';
+          if (locked && active === gate.id) leavePrivate();
+          if (await savePrefs(data => updateFlags(data,gate.id,{locked}))) notify(locked ? 'Chat locked on this device' : 'Chat lock removed');
+        }}/>}
+      {selectedRoom && <ChatOptions toggleLock={() => askLock(options)} keepArchived={!android || settings.keepArchived} title={view(selectedRoom, me).title} flags={selectedFlags}
         unread={optionsUnread} close={() => setOptions(null)}
         open={() => { setOptions(null); open(options); }}
         mark={() => {
@@ -918,7 +1066,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             : patch.archived !== undefined ? (patch.archived ? 'Chat archived' : 'Moved to chats')
             : patch.pinned ? 'Chat pinned' : 'Chat unpinned');
         }} />}
-      {forward && <ForwardPicker rooms={rooms} selfButton={!personalChat ? selfButton : null} getView={r => view(r, me)} close={() => setForward(null)}
+      {forward && <ForwardPicker rooms={rooms.filter(r => !prefs[r._id]?.locked)} selfButton={!personalChat ? selfButton : null} getView={r => view(r, me)} close={() => setForward(null)}
         drafts={drafts} sending={sending} choose={r => {
           if (tombstones.current.has(forward._id)) return setForward(null);
           setForward(null);
@@ -931,6 +1079,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       )}
       {modal === 'info' && room && (
         <RoomInfo
+          locked={!!prefs[room._id]?.locked} toggleLock={() => askLock(room._id)}
           onWallpaper={() => setModal('wallpaper')}
           wallpaper={chatWall || settings}
           inherited={!chatWall}
@@ -970,7 +1119,7 @@ function Pane({
   draft,
   updateDraft,
   sending,
-  outgoingVoice,
+  outgoingVoice, outbox, discardPending, onAway, onRemove,
   onSend,
   names,
   online,
@@ -1006,6 +1155,29 @@ function Pane({
   const [library, setLibrary] = useState(false);
   const [recording, setRecording] = useState(false);
   const [away, setAway] = useState(false);
+  const [unseen,setUnseen] = useState(0);
+  const lastRow = useRef(null);
+  const trackPosition = () => {
+    const el = box.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 42;
+    if (near !== stick.current || near && away) onAway(!near);
+    stick.current = near;
+    setAway(!near);
+    if (near) setUnseen(0);
+  };
+  const follow = () => {
+    stick.current = true;
+    setAway(false);
+    setUnseen(0);
+    onAway(false);
+  };
+  const focusInput = () => ta.current?.focus({preventScroll:true});
+  const chooseReply = m => {
+    setReply(m);
+    setEmoji(false);
+    focusInput();
+  };
   const [boundary, setBoundary] = useState(null);
   const firstPage = useRef(true);
   const [jumpId, setJumpId] = useState(null);
@@ -1024,13 +1196,13 @@ function Pane({
   const jump = id => {
     if (!byId.has(id)) return notify('Load earlier messages to view the original.');
     setLibrary(false);
+    if (jumpId === id) box.current?.querySelector('.match')?.scrollIntoView({block:'center',behavior:scrollMotion()});
     setJumpId(id);
     clearTimeout(highlight.current);
     highlight.current = setTimeout(() => setJumpId(null), 2200);
-    requestAnimationFrame(() => box.current?.querySelector('.match')?.scrollIntoView({ block: 'center' }));
   };
   useEffect(() => {
-    if (selected) box.current?.querySelector('.match')?.scrollIntoView({ block: 'center' });
+    if (selected) box.current?.querySelector('.match')?.scrollIntoView({ block: 'center', behavior:scrollMotion() });
   }, [selected]);
   const closeFind = () => { setFinding(false); setQuery(''); setMatch(0); };
   const [emoji, setEmoji] = useState(false);
@@ -1040,8 +1212,17 @@ function Pane({
 
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el || !msgs?.length) return;
-    if (firstPage.current) {
+    if (!el) return;
+    const next = msgs?.at(-1);
+    if (next && lastRow.current?._id !== next._id && !stick.current) {
+      const fresh = arrivals(msgs,lastRow.current,me._id);
+      if (fresh.length) {
+        setUnseen(n => n + fresh.length);
+        setBoundary(old => unseen && old ? old : fresh[0]._id);
+      }
+    }
+    lastRow.current = next || lastRow.current;
+    if (msgs?.length && firstPage.current) {
       firstPage.current = false;
       const start = firstUnread(msgs, openingUnread, me._id);
       if (start) {
@@ -1050,20 +1231,37 @@ function Pane({
         const target = el.querySelector('[data-message="' + start + '"]');
         if (target) {
           target.scrollIntoView({ block: 'start' });
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-          setAway(!stick.current);
+          trackPosition();
+          if (!stick.current) onAway(true);
           return;
         }
       }
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [msgs?.length, outgoingVoice]);
+    if (stick.current && away) follow();
+  }, [msgs?.length, msgs?.at(-1)?._id, outgoingVoice, outbox.length]);
 
-  useEffect(() => {
+  // Android IME, multiline input, image loads and the reply bar all resize
+  // the list. Follow the bottom only while the reader is already there.
+  useLayoutEffect(() => {
+    const el = box.current;
+    const adjust = () => {
+      if (stick.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+    };
+    const observer = new ResizeObserver(adjust);
+    observer.observe(el);
+    window.visualViewport?.addEventListener('resize',adjust);
+    return () => {
+      observer.disconnect();
+      window.visualViewport?.removeEventListener('resize',adjust);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
     const t = ta.current;
     if (t) {
       t.style.height = 'auto';
-      t.style.height = Math.min(t.scrollHeight, 140) + 'px';
+      t.style.height = Math.min(t.scrollHeight, Math.min(140,window.innerHeight*.27)) + 'px';
     }
   }, [text]);
 
@@ -1109,12 +1307,12 @@ function Pane({
 
   const send = () => {
     if (recording || waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)) return;
-    stick.current = true;
+    follow();
     setEmoji(false);
     clearTimeout(tm.current);
     if (typ.current) stop();
     onSend();
-    ta.current?.focus();
+    focusInput();
   };
 
   const key = (e) => {
@@ -1138,6 +1336,7 @@ function Pane({
     const h = box.current.scrollHeight - box.current.scrollTop;
     const previousSelection = selected;
     stick.current = false;
+    onAway(true);
     await onMore();
     setPaging(false);
     requestAnimationFrame(() => {
@@ -1145,6 +1344,7 @@ function Pane({
       const match = box.current.querySelector('.match');
       if (match && !previousSelection) match.scrollIntoView({ block: 'center' });
       else box.current.scrollTop = box.current.scrollHeight - h;
+      trackPosition();
     });
   };
 
@@ -1166,11 +1366,100 @@ function Pane({
   const waiting = room.members.some(m => !m.publicKey);
   const byId = useMemo(() => new Map(msgs?.map(m => [m._id, m])), [msgs]);
 
+  // Keep heavy rich text, date formatting and media out of the typing path.
+  const bubbles = useMemo(() => msgs?.map((m, i) => {
+    const d = new Date(m.createdAt);
+    const p = msgs[i - 1];
+    const quote = m.replyTo && byId.get(m.replyTo._id);
+    const newDay = !p || !isSameDay(d, new Date(p.createdAt));
+    const first =
+      newDay || p.sender._id !== m.sender._id || d - new Date(p.createdAt) > 300000;
+    const mine = m.sender._id === me._id;
+    const available = !m.deleted && !m.inaccessible;
+    const stage = mine && available ? (v.self ? 'saved' : m.receipt || 'sent') : null;
+    const options = () => setActionId(m._id);
+    return (
+      <div key={m._id} data-message={m._id} className={selected === m._id ? "mwrap match" : "mwrap"}>
+        {newDay && (
+          <div className="day">
+            <span>{day(d)}</span>
+          </div>
+        )}
+        {boundary === m._id && <div className="unread-divider"><span>New messages</span></div>}
+        <div className={`row ${mine ? 'mine' : ''} ${first ? 'first' : ''}`}>
+          {isGroup && !mine && (
+            <span className="avslot">
+              {first && (
+                <Avatar
+                  name={m.sender.name}
+                  color={m.sender.color}
+                  avatar={m.sender.avatar}
+                  size={32}
+                />
+              )}
+            </span>
+          )}
+          <div className="bub" data-actions={available || undefined}
+            data-confirm-view={available && !mine && m.canConfirmView ? m._id : undefined}
+            {...(available ? messageGesture(options, settings.swipeReply && !recording ? () => chooseReply(m) : null) : {})}>
+            {available && settings.swipeReply && <span className="swipe-cue" aria-hidden="true"><CornerUpLeft size={18}/></span>}
+            {isGroup && !mine && first && (
+              <b className="who">
+                {m.sender.name}
+              </b>
+            )}
+            {m.archived && !m.deleted && <small className="security-label">Encrypted archive · Before forward secrecy</small>}
+            {m.legacy && !m.deleted && <small className="security-label">Older message · Not end-to-end encrypted</small>}
+            {m.replyTo && !m.inaccessible && (
+              <button className="quote" disabled={m.replyTo.deleted || quote?.deleted} onClick={() => jump(m.replyTo._id)}>
+                <b>{m.replyTo.sender?.name}</b>
+                <span>
+                  {m.replyTo.deleted || quote?.deleted ? 'Message deleted'
+                    : quote ? preview(quote) : 'Earlier message'}
+                </span>
+              </button>
+            )}
+
+            {/* Render Image Message */}
+            {!m.deleted && m.image && (
+              <button
+                className="msg-img-container"
+                onClick={() => onZoomImage(m.image)}
+                title="Click to zoom photo"
+              >
+                <img src={m.image} alt="Sent photo" className="chat-msg-img" onLoad={() => {
+                  if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+                }} />
+              </button>
+            )}
+
+            {!m.deleted && m.voice && <VoicePlayer voice={m.voice} />}
+            {m.deleted ? (
+              <i className="gone">This message was deleted</i>
+            ) : (
+              m.text && <RichText text={m.text} />
+            )}
+
+            <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, HH:mm')}>
+              {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
+              {available ? <button type="button" className="bubble-meta" onClick={options}
+                aria-haspopup="dialog" aria-label={[format(d, 'HH:mm'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
+                {stage && <Receipt stage={stage} group={isGroup} />}
+                {format(d, 'HH:mm')}
+              </button> : format(d, 'HH:mm')}
+            </time>
+          </div>
+          {!android && available && <button className="msg-more" aria-label="Message options"
+            onClick={() => setActionId(m._id)}><Ellipsis size={17} /></button>}
+        </div>
+      </div>
+    );
+  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording]);
+
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
     off: !!(v.self || me.hideActivity || covered || reconnecting || library || action || photos || camera || gallery) });
   const erase = () => {
-    if (!window.confirm('Delete this message for everyone?')) return;
     setActionId(null);
     if (!socket.connected) return notify('Reconnect before deleting.');
     socket.timeout(10000).emit('message:delete', { messageId: actionId }, (error, result) => {
@@ -1189,7 +1478,11 @@ function Pane({
 
       {action && !action.deleted && <MessageOptions message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
-        reply={() => { setReply(action); setActionId(null); requestAnimationFrame(() => ta.current?.focus()); }}
+        removeHere={() => {
+          setActionId(null);
+          onRemove(action);
+        }}
+        reply={() => { setActionId(null); requestAnimationFrame(() => chooseReply(action)); }}
         forward={() => { setActionId(null); onForward(action); }}
         onStar={() => { onStar(actionId); setActionId(null); }} />}
       {library && <Library rows={msgs || []} stars={stars} close={() => setLibrary(false)} jump={jump}
@@ -1241,11 +1534,7 @@ function Pane({
         ref={box}
         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
         onDrop={e => { e.preventDefault(); attach(Array.from(e.dataTransfer.files)); }}
-        onScroll={() => {
-          const e = box.current;
-          stick.current = e.scrollHeight - e.scrollTop - e.clientHeight < 90;
-          setAway(!stick.current);
-        }}
+        onScroll={trackPosition}
         aria-live="polite"
       >
         {hasMore && (
@@ -1254,96 +1543,26 @@ function Pane({
           </button>
         )}
         {!msgs && (onRetry ? <button className="older" onClick={onRetry}>Retry loading messages</button> : <div className="none">Loading…</div>)}
-        {msgs?.length === 0 && <div className="none">{v.self
+        {msgs?.length === 0 && !outbox.length && !outgoingVoice && <div className="none">{v.self
           ? 'Keep notes, photos and voice messages here for yourself.' : 'Send the first message'}</div>}
-        {msgs?.map((m, i) => {
-          const d = new Date(m.createdAt);
-          const p = msgs[i - 1];
-          const quote = m.replyTo && byId.get(m.replyTo._id);
-          const newDay = !p || !isSameDay(d, new Date(p.createdAt));
-          const first =
-            newDay || p.sender._id !== m.sender._id || d - new Date(p.createdAt) > 300000;
-          const mine = m.sender._id === me._id;
-          const available = !m.deleted && !m.inaccessible;
-          const stage = mine && available ? (v.self ? 'saved' : m.receipt || 'sent') : null;
-          const options = () => setActionId(m._id);
-          return (
-            <div key={m._id} data-message={m._id} className={selected === m._id ? "mwrap match" : "mwrap"}>
-              {newDay && (
-                <div className="day">
-                  <span>{day(d)}</span>
-                </div>
-              )}
-              {boundary === m._id && <div className="unread-divider"><span>New messages</span></div>}
-              <div className={`row ${mine ? 'mine' : ''} ${first ? 'first' : ''}`}>
-                {isGroup && !mine && (
-                  <span className="avslot">
-                    {first && (
-                      <Avatar
-                        name={m.sender.name}
-                        color={m.sender.color}
-                        avatar={m.sender.avatar}
-                        size={32}
-                      />
-                    )}
-                  </span>
-                )}
-                <div className="bub" data-actions={available || undefined}
-                  data-confirm-view={available && !mine && m.canConfirmView ? m._id : undefined}
-                  {...(available ? messageGesture(options, android && settings.swipeReply
-                    ? () => { setReply(m); ta.current?.focus(); } : null) : {})}>
-                  {isGroup && !mine && first && (
-                    <b className="who">
-                      {m.sender.name}
-                    </b>
-                  )}
-                  {m.archived && !m.deleted && <small className="security-label">Encrypted archive · Before forward secrecy</small>}
-                  {m.legacy && !m.deleted && <small className="security-label">Older message · Not end-to-end encrypted</small>}
-                  {m.replyTo && !m.inaccessible && (
-                    <button className="quote" disabled={m.replyTo.deleted || quote?.deleted} onClick={() => jump(m.replyTo._id)}>
-                      <b>{m.replyTo.sender?.name}</b>
-                      <span>
-                        {m.replyTo.deleted || quote?.deleted ? 'Message deleted'
-                          : quote ? preview(quote) : 'Earlier message'}
-                      </span>
-                    </button>
-                  )}
-
-                  {/* Render Image Message */}
-                  {!m.deleted && m.image && (
-                    <button
-                      className="msg-img-container"
-                      onClick={() => onZoomImage(m.image)}
-                      title="Click to zoom photo"
-                    >
-                      <img src={m.image} alt="Sent photo" className="chat-msg-img" onLoad={() => {
-                        if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
-                      }} />
-                    </button>
-                  )}
-
-                  {!m.deleted && m.voice && <VoicePlayer voice={m.voice} />}
-                  {m.deleted ? (
-                    <i className="gone">This message was deleted</i>
-                  ) : (
-                    m.text && <RichText text={m.text} />
-                  )}
-
-                  <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, HH:mm')}>
-                    {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
-                    {available ? <button type="button" className="bubble-meta" onClick={options}
-                      aria-haspopup="dialog" aria-label={[format(d, 'HH:mm'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
-                      {stage && <Receipt stage={stage} group={isGroup} />}
-                      {format(d, 'HH:mm')}
-                    </button> : format(d, 'HH:mm')}
-                  </time>
-                </div>
-                {!android && available && <button className="msg-more" aria-label="Message options"
-                  onClick={() => setActionId(m._id)}><Ellipsis size={17} /></button>}
-              </div>
+        {bubbles}
+        {outbox.filter(item => !byId.has(item.id)).map(item =>
+          <div key={item.key} className="row mine first outbox-row">
+            <div className="bub">
+              {item.quote && <div className="quote"><b>Reply to {item.quote.sender.name}</b></div>}
+              <RichText text={item.text}/>
+              {item.failed ? <div className="send-failure">
+                <span>Send unconfirmed</span>
+                <button disabled={!!(text || voice || pendingImg || recording)} onClick={() => {
+                  updateDraft({text:item.text});
+                  if (byId.has(item.quote?._id)) setReply(byId.get(item.quote._id));
+                  discardPending(item.key);
+                  focusInput();
+                }}>Edit</button>
+                <button aria-label="Discard unsent message" onClick={() => discardPending(item.key)}><X size={15}/></button>
+              </div> : <small role="status"><Loader2 size={12} className="spin"/> Sending…</small>}
             </div>
-          );
-        })}
+          </div>)}
         {outgoingVoice && !msgs?.some(m => m.voice?.data === outgoingVoice.data) &&
           <div className="row mine first"><div className="bub voice-sending" role="status">
             <VoicePlayer voice={outgoingVoice}/><small><Loader2 size={12} className="spin"/> Sending…</small>
@@ -1352,10 +1571,12 @@ function Pane({
 
       {/* Composer Footer */}
       <footer className="composer">
-        {away && <button className="latest" aria-label="Jump to latest" onClick={() => {
-          closeFind();
-          box.current.scrollTop = box.current.scrollHeight;
-        }}><ArrowDown size={18} /></button>}
+        {away && <button className={'latest' + (unseen ? ' with-count' : '')} aria-label={unseen ? unseen+' new messages. Jump to latest' : 'Jump to latest'}
+          onMouseDown={e => e.preventDefault()} onClick={() => {
+            closeFind();
+            const el = box.current;
+            el.scrollTo({top:el.scrollHeight,behavior:scrollMotion()});
+          }}><span aria-live="polite">{unseen ? (unseen > 99 ? '99+' : unseen)+' new' : ''}</span><ArrowDown size={18} /></button>}
         {voice && !outgoingVoice && <div className="pending-img-bar">
           <VoicePlayer voice={voice} />
           <button className="ib" aria-label="Discard voice note" disabled={sending} onClick={() => updateDraft({ voice: null })}><Trash2 size={18} /></button>
@@ -1382,14 +1603,15 @@ function Pane({
         )}
 
         {reply && (
-          <div className="replybar">
+          <div className="replybar" key={reply._id}>
             <CornerUpLeft size={16} strokeWidth={1.7} />
-            <div>
-              <b>{reply.sender.name}</b>
+            <button className="reply-source" aria-label="Go to original message" onMouseDown={e=>e.preventDefault()} onClick={()=>jump(reply._id)}>
+              <b>{reply.sender._id === me._id ? 'You' : reply.sender.name}</b>
               <span>{preview(reply)}</span>
-            </div>
+            </button>
             <button
               className="ib sm"
+              onMouseDown={e => e.preventDefault()}
               onClick={() => setReply(null)}
               aria-label="Cancel reply"
             >
@@ -1428,7 +1650,7 @@ function Pane({
           {/* Photo / Image Attachment Button */}
           <button
             className="ib"
-            disabled={sending || preparing || !!voice}
+            disabled={sending || preparing || !!voice || outbox.some(m => !m.failed)}
             onClick={() => {
               setEmoji(false);
               setGallery(true);
@@ -1450,7 +1672,6 @@ function Pane({
           <textarea
             ref={ta}
             aria-label="Message"
-            readOnly={sending}
             maxLength={2000}
             rows={1}
             value={text}
@@ -1466,10 +1687,10 @@ function Pane({
 
           {text.length >= 1800 && <small className="remaining">{2000 - text.length}</small>}
           {!text.trim() && !pendingImg && !voice && !preparing && <button type="button" className="ib"
-            aria-label="Open camera" title="Camera" disabled={sending}
+            aria-label="Open camera" title="Camera" disabled={sending || !!outbox.find(m=>!m.failed)}
             onClick={() => {setEmoji(false);setGallery(false);setCamera(true);}}><Camera size={21} strokeWidth={1.65}/></button>}
           {!text.trim() && !pendingImg && !voice && !preparing
-            ? <VoiceButton disabled={waiting || sending} recording={recording} notify={notify}
+            ? <VoiceButton disabled={waiting || sending || outbox.some(m => !m.failed)} recording={recording} notify={notify}
                 onStart={() => {setGallery(false);setEmoji(false);setRecording(true);}}
                 cancel={() => setRecording(false)}
                 onReady={async (clip, auto) => {
@@ -1479,6 +1700,8 @@ function Pane({
                 }}/>
             : <button
             className="send"
+            onPointerDown={e => { if (document.activeElement === ta.current) e.preventDefault(); }}
+            onMouseDown={e => e.preventDefault()}
             onClick={() => { setGallery(false); send(); }}
             disabled={waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)}
             aria-label="Send"
@@ -1491,7 +1714,7 @@ function Pane({
   );
 }
 
-function RoomInfo({ onWallpaper, wallpaper, inherited, muted, toggleMute, room, me, online, onClose, onLeave, notify }) {
+function RoomInfo({ locked, toggleLock, onWallpaper, wallpaper, inherited, muted, toggleMute, room, me, online, onClose, onLeave, notify }) {
   const v = view(room, me);
   return (
     <SidePanel right title={v.self ? 'Message yourself' : room.type === 'dm' ? 'Contact info' : 'Room info'} close={onClose}>
@@ -1516,6 +1739,9 @@ function RoomInfo({ onWallpaper, wallpaper, inherited, muted, toggleMute, room, 
 
       <section className="panel-section">
         <h3>Chat settings</h3>
+        <button className="panel-link" onClick={toggleLock}><Lock size={19}/>
+          <span><b>{locked ? 'Remove chat lock' : 'Lock chat'}</b><small>Use your Sandesh password on this device</small></span>
+        </button>
         <WallpaperLink value={wallpaper} inherited={inherited} onClick={onWallpaper} />
         {!v.self && <button className="panel-link" role="switch" aria-label="Mute notifications" aria-checked={muted} onClick={toggleMute}>
           <BellOff size={20} />

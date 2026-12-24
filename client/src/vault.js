@@ -1,4 +1,4 @@
-import { clearTab, idleLimit, lastActivity, readUnlock, resumeGuard, saveUnlock } from './tabSession.js';
+import { clearTab, lockDelay, lastActivity, readUnlock, resumeGuard, saveUnlock } from './tabSession.js';
 import { get, setMany, update, del } from 'idb-keyval';
 import { fingerprint, recoveryKey, unlockIdentity, to64, from64, hex, signature } from './crypto.js';
 
@@ -40,6 +40,12 @@ export async function openCode(uid, publicKey, sealed, password) {
   const key = await derive(password, sealed.salt);
   const bytes = await crypto.subtle.decrypt(context(uid, publicKey, sealed.iv), key, sealed.ciphertext);
   return new TextDecoder().decode(bytes);
+}
+
+// Re-check the existing local password without changing login or resume state.
+export async function confirmDevicePassword(identity, password) {
+  const sealed = await get(slot(identity.uid));
+  await openCode(identity.uid, identity.publicKey, sealed, password);
 }
 
 export async function hasDevicePassword(uid, record) {
@@ -120,7 +126,7 @@ export async function resumeDevice(me, record, autoLock) {
     if (!saved) return null;
     const locked = () => {
       if (!guard.current()) return true;
-      if (!autoLock || Date.now() < lastActivity() + idleLimit) return false;
+      if (!autoLock || Date.now() < lastActivity() + lockDelay(autoLock)) return false;
       clearTab();
       return true;
     };

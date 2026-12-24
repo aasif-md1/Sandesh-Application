@@ -74,13 +74,6 @@ html[data-platform=android] .settings-group .srow + .srow { margin:0; }
   .settings-home .settings-group h3 { margin-bottom:5px; }
   .settings-home .panel-link { min-height:60px; padding-block:8px; }
 }
-html[data-platform=android] .mwrap .bub { touch-action:pan-y pinch-zoom; }
-.mwrap .bub.swiping { position:relative; transform:translateX(var(--pull)); }
-.mwrap .bub.swiping::before {
-  position:absolute; content:"↩"; left:-39px; top:calc(50% - 16px); width:32px; height:32px;
-  display:grid; place-items:center; background:var(--panel); color:var(--mu); border-radius:50%; font-size:20px;
-}
-.mwrap .bub.reply-ready::before { background:var(--ink); color:var(--panel); }
 @media (max-width:355px) {
   .phone-identity { padding:11px; }
   .phone-identity button { gap:8px; }
@@ -90,5 +83,5 @@ html[data-platform=android] .mwrap .bub { touch-action:pan-y pinch-zoom; }
 @media (prefers-reduced-motion:no-preference) {
   html[data-platform=android] .user-panel .panel-body { animation:show-settings .18s ease-out; }
   @keyframes show-settings { from { opacity:.35; transform:translateY(5px); } }
-  html[data-platform=android] .mwrap .bub:not(.swiping) { transition:transform .15s ease-out; }
+
 }

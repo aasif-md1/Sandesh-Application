@@ -1,6 +1,11 @@
 import { get, set, del } from 'idb-keyval';
 
 export const idleLimit = 5 * 60 * 1000;
+// Keep boolean true compatible with older five-minute preferences.
+export function lockDelay(policy) {
+  if (policy === 'immediate') return 0;
+  return [1, 3, 5].includes(policy) ? policy * 60000 : idleLimit;
+}
 const ticket = 'sandesh:resume:v2';
 const activity = 'sandesh:activity:v2';
 const lockKey = 'sandesh:lock:v2';

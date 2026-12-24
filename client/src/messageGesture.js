@@ -6,6 +6,7 @@ export function messageGesture(options, reply) {
     delete node.swipeStart;
     node.classList.remove('swiping', 'reply-ready');
     node.style.removeProperty('--pull');
+    node.style.removeProperty('--progress');
   }
   return {
     onTouchStart(e) {
@@ -32,15 +33,23 @@ export function messageGesture(options, reply) {
       const dx = e.touches[0].clientX - start.x;
       const dy = Math.abs(e.touches[0].clientY - start.y);
       if (Math.hypot(dx, dy) > 8) clearTimeout(node.pressTimer);
-      if (dy > 25 || dx < -8) return reset(node);
-      if (!reply || start.x <= 24 || (dx < 9 && !node.classList.contains('swiping'))) return;
-      node.classList.add('swiping');
+      if (!start.horizontal) {
+        if (dy > 9 && dy > Math.abs(dx) || dx < -8) return reset(node);
+        if (!reply || start.x <= 24 || dx < 9 || dx <= dy * 1.35) return;
+        start.horizontal = true;
+        node.classList.add('swiping');
+      }
+      if (dy > 68 || dx < -12) return reset(node);
+      const distance = Math.max(0, dx - 6);
+      const pull = Math.min(distance, 50) + 26 * (1 - Math.exp(-Math.max(0, distance - 50)/38));
       node.classList.toggle('reply-ready', dx >= 56);
-      node.style.setProperty('--pull', Math.max(0, Math.min(dx, 72)) + 'px');
+      node.style.setProperty('--progress', String(Math.min(1,pull / 50)));
+      node.style.setProperty('--pull', pull.toFixed(1) + 'px');
     },
     onTouchEnd(e) {
       const node = e.currentTarget;
       const ready = node.classList.contains('reply-ready');
+      if (node.swipeStart?.horizontal) node.suppressClick = true;
       reset(node);
       if (ready && reply && !window.getSelection()?.toString()) {
         node.suppressClick = true;

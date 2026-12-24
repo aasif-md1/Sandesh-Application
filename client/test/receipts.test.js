@@ -1,3 +1,6 @@
+import {arrivals, queueForRoom, visibleHistory} from '../src/chatFlow.js';
+import {selectChats} from '../src/inbox.js';
+import {lockDelay} from '../src/tabSession.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
@@ -223,4 +226,37 @@ test('voice meter keeps a bounded waveform for the encrypted player', () => {
   assert.deepEqual(wave([0,3,11,45,50,90,105,-7],4), [3,45,90,100]);
   assert.equal(wave(Array(1200).fill(5)).length,36);
   assert.deepEqual(wave(Array(8192).fill(5)),[]);
+});
+
+test('new message counter ignores earlier pages, receipts, deletions and own echoes', () => {
+  const row = (n,who='friend') => ({_id:String(n),createdAt:'2026-12-01T00:00:0'+n,sender:{_id:who}});
+  const old = row(3), latest=row(6);
+  const list = [row(2),old,row(4,'me'),{...row(5),deleted:true},latest];
+  assert.deepEqual(arrivals(list,null,'me'),[]);
+  assert.deepEqual(arrivals(list,old,'me'),[latest]);
+  assert.deepEqual(arrivals(list,latest,'me'),[]);
+  assert.deepEqual(arrivals(list.slice(2),old,'me'),[latest]);
+});
+test('local deletion removes quote previews, locked chat content stays out of inbox search', () => {
+  const rows = [{_id:'1',text:'personal'}, {_id:'2',replyTo:{_id:'1',sender:{name:'test'}}}];
+  assert.deepEqual(visibleHistory(rows,['1']),[{_id:'2',replyTo:{_id:'1',deleted:true}}]);
+  const find = p => selectChats([{_id:'room',last:{messageId:'1',text:'personal'}}],{room:p},()=>({title:'K'}),'all','personal',false);
+  assert.equal(find({locked:true}).length,0);
+  assert.equal(find({removed:['1']}).length,0);
+  assert.equal(find({}).length,1);
+});
+test('message queue preserves send order with independent progress across chats', async () => {
+  const q=new Map(), order=[];
+  let done;
+  const first=queueForRoom(q,'a',async()=>{await new Promise(r=>{done=r});order.push(1)});
+  const second=queueForRoom(q,'a',()=>order.push(2));
+  await queueForRoom(q,'b',()=>order.push('b'));
+  assert.deepEqual(order,['b']);
+  done();
+  await Promise.all([first,second]);
+  assert.deepEqual(order,['b',1,2]);
+  assert.equal(q.size,0);
+});
+test('immediate and configurable app locks preserve legacy 5 minute policy', () => {
+  assert.deepEqual(['immediate',1,3,5,true].map(lockDelay),[0,60000,180000,300000,300000]);
 });
