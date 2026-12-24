@@ -309,7 +309,12 @@ button svg, .ib { flex:none; }
   display:inline-flex; align-items:center; justify-content:flex-end; gap:5px;
   padding:5px 2px; margin:-5px -2px; border-radius:6px; color:inherit; font:inherit;
 }
-.bub time:has(.receipt) { opacity:1; }
+.bub time:has(.receipt) { margin:-2px 0 -1px 9px; opacity:1; }
+.bub time:has(.receipt) .bubble-meta {
+  flex-direction:column; gap:0; font-size:10px; line-height:11px;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.bub time svg.receipt { width:16px; height:16px; }
 .bub time svg.receipt,.message-status svg.receipt { color:var(--mu); flex:none; }
 .bub time svg.receipt:is(.read,.saved),.message-status svg.receipt:is(.read,.saved) { color:var(--ink); }
 [data-theme=dark] .bub time svg.receipt:is(.read,.saved) { color:var(--brand-mint); }
@@ -319,8 +324,17 @@ button svg, .ib { flex:none; }
 }
 .message-status .receipt { --out:var(--panel2); }
 @media (prefers-reduced-motion:no-preference) {
-  .receipt.read,.receipt.delivered { animation:letter-arrives .25s ease-out; }
-  @keyframes letter-arrives { from { opacity:.45; transform:translateY(1px) scale(.78); } }
+  .receipt.opening .flap { transform-origin:12px 10px; animation:open-envelope .36s ease-in-out; }
+  .receipt.opening .letter { animation:reveal-letter .36s ease-out; }
+  @keyframes open-envelope {
+    from { transform:scaleY(-1); }
+    80% { transform:scaleY(1.08); }
+    to { transform:scaleY(1); }
+  }
+  @keyframes reveal-letter {
+    0%,45% { opacity:0; transform:translateY(3px); }
+    to { opacity:1; transform:translateY(0); }
+  }
 }
 @media (pointer:coarse) {
   .bub[data-actions] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }

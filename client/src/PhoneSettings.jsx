@@ -1,3 +1,4 @@
+import { Receipt } from './Receipt.jsx';
 import { Bell, Check, Copy, DatabaseBackup, KeyRound, LockKeyhole,
   MessageCircle, MonitorSmartphone, Palette, Search, X } from 'lucide-react';
 import { Avatar } from './ui.jsx';
@@ -57,8 +58,8 @@ export function ChatPreferences({ s, set, go, Switch }) {
   return <div className="chat-preferences">
     <div className="wall-surface wall-preview" style={surface(selection(s))} aria-label="Chat preview">
       <div className="wall-samples" aria-hidden="true">
-        <div className="row first"><div className="bub">Chai at five? <time>4:12 pm</time></div></div>
-        <div className="row first mine"><div className="bub">See you there! <time>4:13 pm <Check size={13}/></time></div></div>
+        <div className="row first"><div className="bub">Chai at five? <time>16:12</time></div></div>
+        <div className="row first mine"><div className="bub">See you there! <time><span className="bubble-meta"><Receipt stage="read" />16:13</span></time></div></div>
       </div>
     </div>
     <section className="settings-group">

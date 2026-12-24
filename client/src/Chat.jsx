@@ -1267,8 +1267,8 @@ function Pane({
                     {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
                     {available ? <button type="button" className="bubble-meta" onClick={options}
                       aria-haspopup="dialog" aria-label={[format(d, 'HH:mm'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
+                      {stage && <Receipt stage={stage} group={isGroup} />}
                       {format(d, 'HH:mm')}
-                      {stage && <Receipt key={stage} stage={stage} group={isGroup} />}
                     </button> : format(d, 'HH:mm')}
                   </time>
                 </div>

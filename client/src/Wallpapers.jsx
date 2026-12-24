@@ -1,5 +1,6 @@
+import { Receipt } from './Receipt.jsx';
 import { useRef, useState } from 'react';
-import { Check, CheckCheck, Eye, EyeOff, ImagePlus, Moon, Sun } from 'lucide-react';
+import { Check, Eye, EyeOff, ImagePlus, Moon, Sun } from 'lucide-react';
 import { acceptedTypes, preparePhoto } from './photos.js';
 import { groups, selection, surface } from './wallpaper.js';
 import './wallpapers.css';
@@ -38,8 +39,8 @@ export default function Wallpapers({ settings, override, save, reset }) {
           {hideMessages ? <EyeOff size={17} /> : <Eye size={17} />}
         </button>
         <div aria-hidden="true" className="wall-samples" style={{ visibility: hideMessages ? 'hidden' : 'visible' }}>
-          <div className="row first"><div className="bub">Chai at five? <time>4:12 pm</time></div></div>
-          <div className="row first mine"><div className="bub">See you there! <time>4:13 pm <CheckCheck size={14} /></time></div></div>
+          <div className="row first"><div className="bub">Chai at five? <time>16:12</time></div></div>
+          <div className="row first mine"><div className="bub">See you there! <time><span className="bubble-meta"><Receipt stage="read" />16:13</span></time></div></div>
         </div>
       </div>
       <div className="wall-toolbar">

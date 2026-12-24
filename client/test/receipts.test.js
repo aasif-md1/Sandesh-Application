@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'vite';
+import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { act, createElement } from 'react';
 import { newerReceipt, useViewReceipts } from '../src/receipts.js';
@@ -85,4 +87,57 @@ test('hold opens options without zooming, dragging cancels hold, swipe still rep
   handlers.onTouchEnd(touch(165,42));
   await delay(500);
   assert.deepEqual(actions, ['menu', 'no-zoom', 'reply']);
+});
+
+test('envelope opens only for a new read confirmation', async t => {
+  const { window } = new JSDOM('<div id="root"></div>');
+  const { document } = window;
+  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import('react-dom/client');
+  const vite = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    server: { middlewareMode: true, hmr: false, watch: null },
+    configFile: false, optimizeDeps: { noDiscovery: true }, appType: 'custom',
+    oxc: { jsx: { runtime: 'automatic' } }
+  });
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    await vite.close();
+    window.close();
+  });
+  const { Receipt } = await vite.ssrLoadModule('/src/Receipt.jsx');
+  const show = (stage, key = 'live') => act(async () =>
+    root.render(createElement(Receipt, { stage, key, group: true })));
+  const opening = () => document.querySelector('.receipt.opening .flap');
+  const icon = () => document.querySelector('svg path').getAttribute('d');
+
+  await show('sent');
+  const outline = icon();
+  await show('delivered');
+  const closed = icon();
+  assert.notEqual(outline, closed);
+  assert.ok(!opening());
+  await show('read');
+  assert.equal(document.querySelector('svg').getAttribute('aria-label'), 'Read by everyone');
+  assert.ok(opening());
+  const opened = icon();
+  assert.notEqual(opened, closed);
+  // React uses the WebKit event name on DOMs without AnimationEvent (JSDOM).
+  await act(async () => {
+    const event = window.AnimationEvent ? 'animationend' : 'webkitAnimationEnd';
+    opening().dispatchEvent(new window.Event(event, { bubbles: true }));
+  });
+  await show('read');
+  assert.ok(!opening());
+  assert.equal(icon(), opened);
+  await show('read', 'historical');
+  assert.ok(!opening());
+  assert.equal(icon(), opened);
+  await show('sent', 'fast');
+  await show('read', 'fast');
+  assert.ok(opening());
+  await show('saved', 'personal');
+  assert.equal(document.querySelector('svg').getAttribute('aria-label'), 'Saved to your chat');
+  assert.ok(!opening());
 });
