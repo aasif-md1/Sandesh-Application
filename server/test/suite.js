@@ -559,7 +559,8 @@ export function runChatTests(mongo) {
       assert.equal(next.ratchet.boxes.length, 1);
     });
     await t.test('voice notes stay inside the encrypted envelope, including on reload', async () => {
-      const voice = { data: 'data:audio/ogg;base64,' + Buffer.from('OggS-test-voice-payload').toString('base64'), seconds: 19 };
+      const voice = { data: 'data:audio/ogg;base64,' + Buffer.from('OggS-test-voice-payload').toString('base64'), seconds: 19,
+        wave: [4, 42, 86, 21, 70, 10] };
       const bad = [{ ...voice, seconds: 121 }, { ...voice, data: 'https://example.org/voice' },
         { ...voice, data: 'data:audio/mp4;base64,ZmFrZQ==' }];
       for (const item of bad) await assert.rejects(encryptFor(bob, dm, { voice: item }));
@@ -568,8 +569,11 @@ export function runChatTests(mongo) {
       assert.ok(!JSON.stringify(packet).includes(voice.data));
       assert.ok((await send(b, 'message:send', { ...packet, voice })).error);
       const inbound = announcement(a, alice);
-      assert.ok((await send(b, 'message:send', packet)).ok);
+      const sent = await send(b, 'message:send', packet);
+      assert.ok(sent.ok);
       const [note] = await inbound;
+      assert.equal(sent.createdAt, note.createdAt);
+      assert.equal(note.wave, undefined);
       assert.equal(note.voice, undefined);
       const saved = await readAs(alice, note);
       assert.equal(preview(saved), 'Voice note');

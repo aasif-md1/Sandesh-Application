@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Camera, Check, ChevronLeft, Crop, FlipHorizontal2, Loader2, Pencil,
-  Redo2, RotateCw, SendHorizontal, SlidersHorizontal, Smile, SwitchCamera, Trash2, Type, Undo2, X } from 'lucide-react';
+import { Check, ChevronLeft, Crop, FlipHorizontal2, Loader2, Pencil,
+  Redo2, RotateCw, SendHorizontal, SlidersHorizontal, Smile, Trash2, Type, Undo2, X } from 'lucide-react';
 import { usePhoneBack } from './mobile.js';
 import { aspectBox, cropBox, ink, renderPhoto } from './photoEdits.js';
 import { encodePhoto } from './photos.js';
@@ -16,53 +16,6 @@ const unit = n => Math.min(1, Math.max(0, n));
 
 function Icon({ label, icon: IconType, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><IconType size={21} strokeWidth={1.85}/></button>;
-}
-
-export function CameraView({ onPhoto, close }) {
-  const video = useRef();
-  const [front, setFront] = useState(false);
-  const [error, setError] = useState('');
-  const [ready, setReady] = useState(false);
-  usePhoneBack(65, close);
-  useEffect(() => {
-    let alive = true, stream;
-    const stop = () => stream?.getTracks().forEach(t => t.stop());
-    const hide = () => { if (document.hidden && stream) { stop(); close(); } };
-    document.addEventListener('visibilitychange', hide);
-    setReady(false);
-    setError('');
-    (async () => {
-      stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:{
-        facingMode: { ideal:front ? 'user' : 'environment' }, width:{ideal:1920}, height:{ideal:1440}
-      }});
-      if (!alive) return stop();
-      if (document.hidden) { stop(); return close(); }
-      video.current.srcObject = stream;
-      await video.current.play();
-    })().catch(() => {
-      stop();
-      if (alive) setError('Camera unavailable. Check camera permission or choose a photo from your gallery.');
-    });
-    return () => { alive = false; stop(); document.removeEventListener('visibilitychange',hide); };
-  }, [front]);
-  const take = () => {
-    const v = video.current;
-    if (!v?.videoWidth) return;
-    const frame = document.createElement('canvas');
-    const scale = Math.min(1,1920 / Math.max(v.videoWidth,v.videoHeight));
-    frame.width = v.videoWidth * scale;
-    frame.height = v.videoHeight * scale;
-    frame.getContext('2d').drawImage(v,0,0,frame.width,frame.height);
-    try { onPhoto(encodePhoto(frame)); } catch (e) { setError(e.message); }
-  };
-  return createPortal(<div role="dialog" aria-modal="true" aria-label="Camera" className="studio camera-view"
-    onKeyDown={e => { if (e.key === 'Escape') close(); }}>
-    <div className="studio-row"><Icon autoFocus label="Close camera" icon={X} onClick={close}/></div>
-    {error ? <p role="alert">{error}</p> : <video ref={video} muted playsInline autoPlay onPlaying={() => setReady(true)}
-      style={{ transform:front ? 'scaleX(-1)' : undefined }}/>}
-    <div className="studio-row"><span/><Icon icon={Camera} className="shutter" label="Take photo" disabled={!ready || !!error} onClick={take}/>
-      <Icon label="Switch camera" icon={SwitchCamera} onClick={() => setFront(!front)}/></div>
-  </div>,document.body);
 }
 
 export function PhotoStudio({ photos, caption, recipient, close, send, disabled }) {
@@ -189,10 +142,10 @@ export function PhotoStudio({ photos, caption, recipient, close, send, disabled 
   const cropStyle = {
     left:crop.x*100+'%',top:crop.y*100+'%',width:crop.w*100+'%',height:crop.h*100+'%'
   };
-  return createPortal(<div className="studio" role="dialog" aria-label="Edit photos" aria-modal="true">
+  return createPortal(<div className="studio" role="dialog" aria-label="Edit photos" aria-modal="true" data-editing={mode || undefined}>
     <header className="studio-row">
       <Icon label={mode ? 'Back to preview' : 'Close editor'} icon={mode ? ChevronLeft : X} disabled={busy} autoFocus onClick={back}/>
-      <strong>{mode ? tools.find(t => t[0] === mode)[2] : recipient}</strong>
+      <strong>{mode ? tools.find(t => t[0] === mode)[2] : items.length > 1 ? (index+1)+' / '+items.length : ''}</strong>
       <Icon icon={Undo2} label="Undo" disabled={!item.edits.length || busy} onClick={() => {
         change({ edits:item.edits.slice(0,-1), redo:[...item.redo,item.edits.at(-1)] }); setCrop(inset);
       }}/>
@@ -246,6 +199,7 @@ export function PhotoStudio({ photos, caption, recipient, close, send, disabled 
             <img src={p.src} alt={'Photo '+(i+1)}/>{!!p.edits.length && <Check size={14}/>}
           </button>)}
         </div>}
+        <div className="studio-destination"><SendHorizontal size={13}/><span>{recipient}</span></div>
         <div className="studio-row studio-caption">
           <input aria-label="Photo caption" placeholder="Add a caption…" maxLength={2000} value={item.caption}
             disabled={busy} onChange={e => change({caption:e.target.value})}/>

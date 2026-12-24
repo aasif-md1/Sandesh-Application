@@ -54,12 +54,6 @@
 .studio-caption button { width:48px; height:48px; }
 .studio p { text-align:center; padding:10px 20px; }
 .studio [role=alert] { color:#ffbaba; }
-.camera-view video,.camera-view p { flex:1; width:100%; min-height:0; object-fit:contain; }
-.camera-view .studio-row { padding:8px 16px; }
-.camera-view span { width:42px; }
-.camera-view .shutter { background:#fff; color:#10181c; width:58px; height:58px; outline:2px solid white; outline-offset:3px; }
-.mic-meter { flex:1; display:flex; gap:3px; align-items:center; justify-content:center; height:26px; }
-.mic-meter i { display:block; background:var(--ink); width:3px; border-radius:2px; transition:height .1s; }
 @media (max-height:480px) {
   .studio-tools { padding:0; }
   .studio-tools button { flex-direction:row; min-height:30px; }
@@ -67,13 +61,24 @@
 }
 @media (max-width:365px) {
   .studio-row.swatches button { min-width:34px; padding:3px; }
-  .record-line .mic-meter { display:none; }
   .cbox .ib { width:32px; }
 }
-.attach-gallery { background:var(--panel2); border-radius:16px; padding:12px; margin-bottom:8px; }
-.attach-gallery div,.attach-gallery section,.attach-gallery button { display:flex; align-items:center; gap:8px; }
-.attach-gallery div button { color:var(--ink); font-weight:600; padding:8px; }
-.attach-gallery div button:last-child { margin-left:auto; }
-.attach-gallery section { overflow:auto; margin-top:6px; }
-.attach-gallery img { width:76px; height:76px; object-fit:cover; border-radius:9px; }
-.attach-gallery small { color:var(--mu); }
+
+.studio { background:#080d10; }
+.studio .studio-tools { padding:0 10px; justify-content:space-around; }
+.studio .studio-tools button { min-width:48px; min-height:44px; font-weight:500; gap:4px; }
+.studio:not([data-editing]) .studio-area { margin:6px 0; }
+.studio-destination { display:flex; align-items:center; gap:6px; padding:6px 11px; border-radius:20px;
+  width:fit-content; max-width:95%; background:#ffffff16; color:#e8f4f3; margin:0 0 9px 3px; font-size:13px; }
+.studio-destination svg { color:#7ce4cd; }
+.studio-destination span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.studio .studio-caption input { background:#202b30; }
+.studio .studio-caption .studio-confirm { background:#22cbb0; color:#053b36; }
+.studio .studio-confirm:disabled { opacity:.5; }
+.studio header button { background:#ffffff0c; }
+.studio header .studio-confirm { background:#007978; }
+.studio .studio-caption .lucide-loader-circle { animation:spin 1s linear infinite; }
+@media (max-height:490px){
+ .studio-destination { display:none; }
+ .studio .studio-tools button { min-height:30px; }
+}

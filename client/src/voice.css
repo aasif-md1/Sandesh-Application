@@ -1,0 +1,46 @@
+.composer .cbox.capturing { position:relative; align-items:center; overflow:visible; }
+.cbox.capturing > :not(.record-line,.hold-voice) { display:none; }
+.cbox .hold-voice { touch-action:none; user-select:none; -webkit-touch-callout:none; position:relative; z-index:2; flex:none; }
+.cbox.capturing .hold-voice { box-shadow:0 5px 18px #00423e38; }
+/* Stay clear of Android's bottom-corner assistant gesture. */
+html[data-platform=android] .composer:has(.hold-voice) {
+  padding-inline-end:18px;
+  padding-bottom:max(18px,env(safe-area-inset-bottom));
+}
+html[data-platform=android] .cbox button.hold-voice { touch-action:none; }
+.hold-voice svg { pointer-events:none; }
+.cbox .record-line { display:flex; flex:1; align-items:center; height:42px; gap:6px; border:0; min-width:0; padding:0; }
+.cbox .record-line.locked + .hold-voice { position:absolute; pointer-events:none; }
+.cbox .record-line.locked .ib { width:34px; min-width:30px; flex:none; }
+.cbox .record-line.locked .ib:first-child { color:#de5759; }
+.voice-timer,.slide-cancel,.slide-lock,.voice-sending > small { display:flex; align-items:center; gap:5px; }
+.voice-timer { font-size:14px; color:var(--tx); font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.voice-timer.recording svg { color:#e24654; }
+.holding .voice-timer { padding-left:10px; }
+.slide-cancel { flex:1; justify-content:center; font-size:13px; white-space:nowrap; pointer-events:none; user-select:none; }
+.slide-lock { position:absolute; right:4px; bottom:calc(100% + 14px); color:var(--ink);
+  background:var(--panel); box-shadow:0 4px 14px #112c3326; border-radius:28px;
+  width:42px; height:70px; flex-direction:column; justify-content:center; pointer-events:none; }
+.bub .voice-player,.composer .voice-player { width:min(249px,65vw); display:flex; align-items:center; gap:10px; min-width:0; padding:2px 0; }
+.bub .voice-toggle,.composer .voice-toggle { width:39px; height:39px; }
+.voice-player .voice-track { position:relative; min-width:0; gap:3px; }
+.voice-bars { display:flex; gap:2px; align-items:center; justify-content:flex-end; height:26px; color:var(--ink); }
+.voice-bars i { background:currentColor; flex:1; max-width:4px; border-radius:8px; opacity:.36; }
+.voice-bars i.played { opacity:1; }
+.voice-track .voice-bars { gap:1.6px; }
+.voice-track .voice-bars i { min-width:0; }
+.voice-player .voice-track input { position:absolute; inset:0; height:32px; opacity:0; cursor:pointer; }
+.voice-track:focus-within .voice-bars { outline:1px solid var(--ink); outline-offset:2px; border-radius:5px; }
+.voice-player .voice-track small { line-height:13px; color:var(--tx); font-variant-numeric:tabular-nums; opacity:.78; }
+.record-line.locked .voice-bars { flex:1; min-width:0; }
+.voice-player .rate { border-radius:20px; font-size:12px; font-weight:700; padding:0 7px; min-width:40px;
+  color:var(--ink); background:color-mix(in srgb,var(--ink) 11%,transparent); height:28px; }
+.bub:has(> .voice-player + time) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:9px; }
+.bub:has(> .voice-player + time) > :is(.quote,.who,small) { grid-column:1/-1; }
+.bub:has(> .voice-player + time) > time { margin:0; align-self:end; }
+.voice-sending > small { margin:3px 0 0; justify-content:flex-end; font-size:11px; }
+@media (max-width:360px) {
+ .cbox .record-line.locked { gap:1px; }
+ .bub .voice-player { gap:6px; }
+ .voice-bars { gap:1px; }
+}

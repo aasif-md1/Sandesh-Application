@@ -1,0 +1,71 @@
+.media-picker { position:fixed; inset:0; z-index:1500; display:grid; place-items:end center; background:#06171970;
+  isolation:isolate; overscroll-behavior:contain; user-select:none; -webkit-user-select:none; }
+.media-picker button { display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  font:inherit; color:inherit; touch-action:manipulation; }
+.media-picker button:focus-visible { outline:2px solid #51ceb6; outline-offset:-2px; }
+.gallery-sheet { width:100%; max-width:570px; max-height:min(82dvh,800px); display:flex; flex-direction:column;
+  background:var(--panel); color:var(--tx); border-radius:24px 24px 0 0; overflow:hidden;
+  box-shadow:0 -8px 40px #001d2320; padding-bottom:env(safe-area-inset-bottom); }
+.gallery-sheet::before { content:""; background:var(--line-strong); flex:none; height:4px; width:38px;
+  border-radius:8px; margin:9px auto 0; }
+.gallery-sheet header,.gallery-sheet footer { display:flex; align-items:center; padding:7px 12px;
+  gap:9px; border-bottom:1px solid var(--line); }
+.gallery-sheet header button { min-width:41px; min-height:40px; }
+.gallery-sheet header button:last-child { margin-left:auto; padding:0 8px; font-size:14px; color:var(--ink); font-weight:650; }
+.gallery-sheet header strong { font-size:19px; letter-spacing:-.5px; }
+.gallery-scroll { flex:0 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.gallery-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; }
+.gallery-grid button,.lens-roll button,.gallery-sheet footer div button { position:relative; overflow:hidden; aspect-ratio:1; }
+.gallery-grid img,.gallery-sheet footer img,.lens-roll img { width:100%; height:100%; object-fit:cover; }
+.gallery-grid button { background:var(--panel2); transition:background .15s; }
+.gallery-grid button::after { content:""; position:absolute; right:7px; top:7px; width:20px; height:20px;
+  border-radius:50%; border:1.5px solid white; background:#14242d2b; box-shadow:0 0 5px #001b2926; }
+.gallery-grid button[aria-pressed=true] { background:var(--a1); }
+.gallery-grid button[aria-pressed=true]::after,.gallery-grid .camera-cell::after { display:none; }
+.gallery-grid button[aria-pressed=true] img { transform:scale(.93); border-radius:8px; }
+.gallery-grid b,.lens-roll b { position:absolute; top:6px; right:6px; background:#007978; color:white; border:2px solid white;
+  font-size:13px; border-radius:50%; width:25px; height:25px; display:grid; place-items:center; }
+.gallery-grid .camera-cell { background:var(--tint); color:var(--ink); font-size:13px; font-weight:650; flex-direction:column; }
+.gallery-scroll h3 { margin:18px 15px 10px; font-size:15px; }
+.gallery-scroll p { margin:12px 16px; color:var(--mu); font-size:14px; line-height:1.45; text-align:center; }
+.gallery-grant { padding:22px 18px; display:grid; justify-items:center; gap:6px; }
+.gallery-grant svg { color:var(--ink); }
+.gallery-grant p { margin:0 0 8px; max-width:330px; }
+.gallery-sheet footer { border:0; border-top:1px solid var(--line); justify-content:space-between; padding-block:10px; }
+.gallery-sheet footer div { display:flex; gap:4px; }
+.gallery-sheet footer div button { width:min(12vw,48px); border-radius:8px; }
+.gallery-sheet footer div button svg { position:absolute; right:0; top:0; background:#001319a8; color:white; border-radius:6px; }
+.gallery-grant button,.gallery-sheet .gallery-next { background:var(--a1); color:white; border-radius:24px;
+  font-size:14px; font-weight:650; padding:12px 17px; min-height:44px; }
+.lens { position:absolute; inset:0; background:#050809; color:white; display:flex; flex-direction:column; align-items:center; }
+.lens-view { position:relative; flex:1; min-height:0; width:100%; overflow:hidden; display:grid; place-items:center; }
+.lens-view video { position:absolute; inset:0; height:100%; width:100%; object-fit:cover; pointer-events:none; transition:opacity .2s; }
+.lens-view video::-webkit-media-controls,.lens-view video::-webkit-media-controls-start-playback-button {display:none!important}
+.lens-top { position:absolute; top:0; left:0; width:100%; display:flex; justify-content:space-between;
+  padding:max(12px,env(safe-area-inset-top)) 16px 26px; background:linear-gradient(#0006,transparent); }
+.lens-top button,.lens-controls button { width:46px; height:46px; border-radius:50%; background:#08141967; }
+.lens-roll { position:absolute; bottom:0; left:0; width:100%; display:flex; overflow:auto; gap:5px;
+  background:linear-gradient(transparent,#050809ae); padding:30px 10px 12px; scrollbar-width:none; }
+.lens-roll button { width:56px; flex:none; border-radius:10px; border:1px solid #fff5; }
+.lens-roll button.enable-roll { margin:auto; aspect-ratio:auto; width:auto; border:0; padding:10px 16px; font-size:13px;
+  border-radius:24px; background:#172829b0; }
+.lens-controls { width:min(100%,470px); display:flex; flex:none; align-items:center; justify-content:space-between;
+  padding:14px 9% max(env(safe-area-inset-bottom),24px); }
+.lens-controls button { background:#ffffff20; width:50px; height:50px; }
+.lens-controls .capture-photo { background:white; border:4px solid #050809; outline:2px solid white; width:72px; height:72px; }
+.lens-controls .capture-photo:active { transform:scale(.93); }
+.lens-error { position:absolute; width:min(80%,320px); text-align:center; font-size:15px; line-height:1.5; }
+.lens-error button { display:flex; margin:10px auto; color:#73e7d6; font-weight:650; padding:12px; }
+.gallery-busy,.gallery-error { position:absolute; background:#0a222bea; color:white; font-size:14px;
+  padding:12px 16px; border-radius:18px; display:flex; align-items:center; gap:9px; bottom:105px; justify-self:center; }
+.media-picker .gallery-error { color:white; font-size:13px; max-width:92%; }
+@media(min-width:761px) {
+  .media-picker { place-items:center; }
+  .gallery-sheet { border-radius:22px; }
+  .lens-controls { padding-inline:36px; }
+}
+@media(orientation:landscape) and (max-height:520px) {
+  .lens { flex-direction:row; }
+  .lens-view { height:100%; }
+  .lens-controls { height:100%; flex-direction:column; width:94px; padding:15px 8px; }
+}

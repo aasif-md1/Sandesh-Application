@@ -182,6 +182,7 @@ export function attachSockets(io) {
       // The cross-worker adapter persists broadcasts briefly. Never put a
       // message envelope there. Each browser pulls its authenticated queue.
       io.to('room:' + roomId).emit('message:available', { roomId, messageId });
+      return { ok: true, createdAt: m.createdAt };
     });
 
     handle('message:delete', async ({ messageId }) => {

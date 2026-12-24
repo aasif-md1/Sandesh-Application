@@ -11,7 +11,7 @@ import { pin } from './vault.js';
 import { SafetyNumbers } from './Encryption.jsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Camera, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, Mic, ArrowDown, Sun, Moon,
+  Archive, Camera, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, ArrowDown, Sun, Moon,
   MessagesSquare,
   Settings as SettingsIcon,
   SquarePen,
@@ -36,8 +36,9 @@ import {
 import { format, isToday, isYesterday, isSameDay, formatDistanceToNowStrict } from 'date-fns';
 import { api, socket, errMsg } from './api.js';
 import { Avatar, Logo, beep, hashColor, ImageLightbox, copyText } from './ui.jsx';
-import { CameraView, PhotoStudio } from './PhotoStudio.jsx';
-import { VoicePlayer, VoiceRecorder } from './Voice.jsx';
+import { MediaPicker } from './MediaPicker.jsx';
+import { PhotoStudio } from './PhotoStudio.jsx';
+import { VoicePlayer, VoiceButton } from './Voice.jsx';
 import { ChatOptions, MessageOptions, ForwardPicker, Library, RichText } from './ChatTools.jsx';
 import { firstUnread, preview, selectChats, updateFlags, toggleStar } from './inbox.js';
 import { Postcard } from './Landscape.jsx';
@@ -156,6 +157,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [reply, setReply] = useState(null);
   const [conn, setConn] = useState(false);
   const [drafts, setDrafts] = useState({});
+  const [outgoingVoice, setOutgoingVoice] = useState({});
   const [sending, setSending] = useState({});
   const [failed, setFailed] = useState({});
   const [loading, setLoading] = useState(true);
@@ -357,6 +359,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     const text = draft?.text?.trim() || '';
     if (!text && !draft?.image && !draft?.voice) return;
     pending.current.add(id);
+    if (draft.voice) setOutgoingVoice(v => ({ ...v, [id]: draft.voice }));
     setSending(v => ({ ...v, [id]: true }));
     try {
       const room = ref.current.rooms.find(r => r._id === id);
@@ -367,6 +370,19 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         loadRooms();
         return notify(response?.error || 'Message could not be sent.');
       }
+      // The encrypted copy is already committed locally. The server ACK
+      // supplies the canonical time, so the sender needn't wait for a queue round trip.
+      if (draft.voice && response.createdAt && ref.current.active === id) {
+        const mid = packet.messageId;
+        const outgoing = { _id:mid, room:id, sender:me, text, voice:draft.voice,
+          createdAt:response.createdAt, replyTo:first && reply ? {_id:reply._id,sender:reply.sender} : null };
+        setMsgs(all => {
+          const list = all[id] || [];
+          if (tombstones.current.has(mid) || list.some(m => m._id === mid)) return all;
+          const receipt = recentReceipts.current.get(mid) || 'sent';
+          return {...all, [id]:[...list,{ ...outgoing, receipt }]};
+        });
+      }
       drive.schedule();
       setDrafts(all => all[id] === original ? { ...all, [id]: {} } : all);
       if (ref.current.active === id && first) setReply(null);
@@ -375,6 +391,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
     } finally {
       pending.current.delete(id);
+      if (draft.voice) setOutgoingVoice(v => ({...v, [id]:null}));
       setSending(v => ({ ...v, [id]: false }));
     }
   };
@@ -850,6 +867,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             draft={drafts[active] || {}}
             updateDraft={patch => changeDraft(room._id, patch)}
             sending={sending[active]}
+            outgoingVoice={outgoingVoice[active]}
             onSend={(media, first) => sendDraft(room._id, media, first)}
             names={names(room)}
             online={online}
@@ -952,6 +970,7 @@ function Pane({
   draft,
   updateDraft,
   sending,
+  outgoingVoice,
   onSend,
   names,
   online,
@@ -981,7 +1000,7 @@ function Pane({
   const [photos, setPhotos] = useState(null);
   const [camera, setCamera] = useState(false);
   const [gallery, setGallery] = useState(false);
-  const recent = useMemo(() => gallery ? (msgs || []).filter(m => !m.deleted && m.image).slice(-9).reverse() : [], [gallery, msgs]);
+  const recent = useMemo(() => (gallery || camera) ? (msgs || []).filter(m => !m.deleted && m.image).slice(-9).reverse() : [], [gallery, camera, msgs]);
 
   const [actionId, setActionId] = useState(null);
   const [library, setLibrary] = useState(false);
@@ -1038,7 +1057,7 @@ function Pane({
       }
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [msgs?.length]);
+  }, [msgs?.length, outgoingVoice]);
 
   useEffect(() => {
     const t = ta.current;
@@ -1077,6 +1096,7 @@ function Pane({
     if (voice) return notify('Remove the voice note before attaching a photo.');
     if (files.length > 4) return notify('Select up to four photos at once.');
     setPreparing(true);
+    setCamera(false);
     setEmoji(false);
     setGallery(false);
     try {
@@ -1162,8 +1182,11 @@ function Pane({
       {photos && <PhotoStudio photos={photos} caption={text} recipient={v.self ? 'Message yourself' : v.title}
         disabled={waiting || reconnecting} close={() => setPhotos(null)}
         send={(media, first) => { stick.current = true; return onSend(media, first); }}/>}
-      {camera && <CameraView close={() => setCamera(false)}
-        onPhoto={src => { setCamera(false); setPhotos([src]); }}/>}
+      {(gallery || camera) && <MediaPicker initialCamera={camera} recent={recent}
+        close={() => {setCamera(false);setGallery(false);}}
+        browse={() => imgInputRef.current?.click()}
+        onPhoto={images => { setCamera(false); setGallery(false); setPhotos(images); }}/>}
+
       {action && !action.deleted && <MessageOptions message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
         reply={() => { setReply(action); setActionId(null); requestAnimationFrame(() => ta.current?.focus()); }}
@@ -1321,26 +1344,19 @@ function Pane({
             </div>
           );
         })}
+        {outgoingVoice && !msgs?.some(m => m.voice?.data === outgoingVoice.data) &&
+          <div className="row mine first"><div className="bub voice-sending" role="status">
+            <VoicePlayer voice={outgoingVoice}/><small><Loader2 size={12} className="spin"/> Sending…</small>
+          </div></div>}
       </div>
 
       {/* Composer Footer */}
       <footer className="composer">
-        {gallery && <div className="attach-gallery" role="dialog" aria-label="Share photos">
-          <div>
-            <button onClick={() => imgInputRef.current?.click()}><ImageIcon size={19}/>Choose photos</button>
-            <button onClick={() => {setGallery(false);setCamera(true);}}><Camera size={19}/>Camera</button>
-            <button aria-label="Close gallery" onClick={() => setGallery(false)}><X size={18}/></button>
-          </div>
-          {!!recent.length && <><small>Recent photos in this chat</small><section>
-            {recent.map(m => <button key={m._id} onClick={() => {setGallery(false);setPhotos([m.image]);}}>
-              <img alt="Edit and share photo" src={m.image}/></button>)}
-          </section></>}
-        </div>}
         {away && <button className="latest" aria-label="Jump to latest" onClick={() => {
           closeFind();
           box.current.scrollTop = box.current.scrollHeight;
         }}><ArrowDown size={18} /></button>}
-        {voice && <div className="pending-img-bar">
+        {voice && !outgoingVoice && <div className="pending-img-bar">
           <VoicePlayer voice={voice} />
           <button className="ib" aria-label="Discard voice note" disabled={sending} onClick={() => updateDraft({ voice: null })}><Trash2 size={18} /></button>
         </div>}
@@ -1398,8 +1414,7 @@ function Pane({
           </div>
         )}
 
-        {recording ? <VoiceRecorder cancel={() => setRecording(false)} notify={notify}
-          onReady={clip => { updateDraft({ voice: clip }); setRecording(false); }} /> : <div className="cbox">
+        <div className={'cbox' + (recording ? ' capturing' : '')}>
           <button
             className="ib"
             onClick={() => { setGallery(false); setEmoji(!emoji); }}
@@ -1416,8 +1431,7 @@ function Pane({
             disabled={sending || preparing || !!voice}
             onClick={() => {
               setEmoji(false);
-              if (android) imgInputRef.current?.click();
-              else setGallery(!gallery);
+              setGallery(true);
             }}
             aria-label="Attach Photo"
             title="Send Photo"
@@ -1455,8 +1469,14 @@ function Pane({
             aria-label="Open camera" title="Camera" disabled={sending}
             onClick={() => {setEmoji(false);setGallery(false);setCamera(true);}}><Camera size={21} strokeWidth={1.65}/></button>}
           {!text.trim() && !pendingImg && !voice && !preparing
-            ? <button className="send" aria-label="Record voice note" title="Record voice note" disabled={waiting || sending}
-              onClick={() => { setGallery(false); setEmoji(false); setRecording(true); }}><Mic size={20} /></button>
+            ? <VoiceButton disabled={waiting || sending} recording={recording} notify={notify}
+                onStart={() => {setGallery(false);setEmoji(false);setRecording(true);}}
+                cancel={() => setRecording(false)}
+                onReady={async (clip, auto) => {
+                  setRecording(false);
+                  stick.current = true;
+                  if (!auto || !await onSend({voice:clip, text:''})) updateDraft({voice:clip});
+                }}/>
             : <button
             className="send"
             onClick={() => { setGallery(false); send(); }}
@@ -1465,7 +1485,7 @@ function Pane({
           >
             {sending || preparing ? <Loader2 className="spin" size={20} /> : <SendHorizontal size={20} strokeWidth={1.8} />}
           </button>}
-        </div>}
+        </div>
       </footer>
     </>
   );

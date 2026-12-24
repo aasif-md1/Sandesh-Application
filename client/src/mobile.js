@@ -31,6 +31,18 @@ export function usePhoneDock(ref) {
   }, [ref]);
 }
 
+let shelfListener;
+export const shelfCommand = command => port?.postMessage('shelf:' + command);
+export function listenGallery(listener) {
+  shelfListener = listener;
+  shelfCommand('list');
+  return () => {
+    if (shelfListener !== listener) return;
+    shelfListener = null;
+    shelfCommand('close');
+  };
+}
+
 let port;
 let save;
 if (android) {
@@ -47,6 +59,10 @@ if (android) {
     if (event.data !== 'sandesh:android' || event.ports.length !== 1 || event.source) return;
     port = event.ports[0];
     port.onmessage = async ({ data }) => {
+      if (typeof data === 'string' && data.startsWith('shelf:')) {
+        shelfListener?.(data.slice(6));
+        return;
+      }
       if (typeof data === 'string' && data.startsWith('alerts:')) {
         alertsState = data.slice(7);
         subscribers.forEach(listener => listener());
@@ -67,6 +83,7 @@ if (android) {
       }
     };
     theme();
+    if (shelfListener) shelfCommand('list');
     if (dockVisible) port.postMessage('dock:on');
     if (alertsProfile) port.postMessage('alerts:' + JSON.stringify(alertsProfile));
   });

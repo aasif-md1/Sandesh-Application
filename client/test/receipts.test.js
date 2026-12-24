@@ -7,6 +7,7 @@ import { act, createElement } from 'react';
 import { newerReceipt, useViewReceipts } from '../src/receipts.js';
 import { monitorConnection } from '../src/live.js';
 import { cropBox, aspectBox } from '../src/photoEdits.js';
+import { voiceGesture, voiceRelease, wave } from '../src/voiceGesture.js';
 import { messageGesture } from '../src/messageGesture.js';
 
 test('out-of-order notifications never downgrade a receipt', () => {
@@ -203,4 +204,23 @@ test('offline clears presence, reconnect repairs missed delivery and ignores a s
   assert.equal(results[0].receipts[0].receipt,'delivered');
   dispose();
   assert.deepEqual(events,{});
+});
+
+test('voice pointer gestures distinguish release, lock, cancel and brief taps', () => {
+  assert.equal(voiceGesture(-6,-9), 'hold');
+  assert.equal(voiceGesture(-80,-25), 'cancel');
+  assert.equal(voiceGesture(-12,-80), 'lock');
+  assert.equal(voiceGesture(-120,-82), 'cancel');
+  assert.equal(voiceGesture(4,-105), 'lock');
+  assert.equal(voiceRelease('lock', 1300), 'ignore');
+  assert.equal(voiceRelease('cancel', 1300), 'ignore');
+  assert.equal(voiceRelease('hold', 449), 'discard');
+  assert.equal(voiceRelease('hold', 450), 'send');
+});
+
+test('voice meter keeps a bounded waveform for the encrypted player', () => {
+  assert.deepEqual(wave(), []);
+  assert.deepEqual(wave([0,3,11,45,50,90,105,-7],4), [3,45,90,100]);
+  assert.equal(wave(Array(1200).fill(5)).length,36);
+  assert.deepEqual(wave(Array(8192).fill(5)),[]);
 });
