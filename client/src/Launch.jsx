@@ -28,20 +28,7 @@ export default function Launch() {
 
     document.fonts?.load(titleFont, 'Sandesh').catch(() => {});
     const start = performance.now();
-    let frame, anchor;
-    // Choose a visible destination once. A late login response shouldn't
-    // redirect the animation in mid-flight.
-    function findAnchor() {
-      const marks = root.querySelectorAll('.auth .wordmark .app-mark, .rail > .app-mark, .key-card .wordmark .app-mark');
-      for (const mark of marks) {
-        const box = mark.getBoundingClientRect();
-        if (box.width && box.height && box.top >= 0 && box.bottom <= innerHeight) {
-          mark.classList.add('launch-anchor');
-          return mark;
-        }
-      }
-      return null;
-    }
+    let frame;
     const draw = now => {
       const time = now - start;
       if (time >= duration) return finish();
@@ -55,10 +42,7 @@ export default function Launch() {
         surface.height = height;
         ctx.setTransform(width / w, 0, 0, height / h, 0, 0);
       }
-      if (time >= 2030 && anchor === undefined) anchor = findAnchor();
-      const box = anchor?.getBoundingClientRect();
-      const target = box?.width ? { x: box.left + box.width / 2, y: box.top + box.height / 2, size: box.width, image: anchor } : null;
-      render(ctx, w, h, time, document.documentElement.dataset.theme === 'dark', target);
+      render(ctx, w, h, time, document.documentElement.dataset.theme === 'dark');
       frame = requestAnimationFrame(draw);
     };
     root.inert = true;
@@ -69,7 +53,6 @@ export default function Launch() {
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
-      anchor?.classList.remove('launch-anchor');
       root.inert = false;
       window.removeEventListener('keydown', skip);
       motion.removeEventListener('change', finish);

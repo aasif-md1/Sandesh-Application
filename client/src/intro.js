@@ -1,40 +1,30 @@
-// All distances on the bird are in the original sandesh.svg coordinates.
-// Draw vectors at display resolution, including the full-screen close-ups.
-export const duration = 2620;
+// A single camera move, measured in the original sandesh.svg coordinates.
+export const duration = 2540;
 export const titleFont = '740 64px "Bricolage Grotesque Variable", sans-serif';
 
-const mix = (a, b, t) => a + (b - a) * t;
 function ease(time, start, end) {
   const t = Math.max(0, Math.min(1, (time - start) / (end - start)));
   return t * t * (3 - 2 * t);
 }
 
-const text = 'Sandesh';
-
-function wordmark(ctx, x, y, size, time, dark) {
-  if (time < 455 || time >= 2296) return;
+const name = 'Sandesh';
+function wordmark(ctx, w, y, size, focus, opacity, dark) {
+  if (opacity <= 0) return;
   ctx.save();
   ctx.font = titleFont;
   ctx.fillStyle = dark ? '#edfffa' : '#0a3636';
-  const widths = Array.from(text, c => ctx.measureText(c).width);
-  const space = -2.8;
-  const width = widths.reduce((a, b) => a + b) + space * (text.length - 1);
-  ctx.translate(x, y);
+  const widths = Array.from(name, c => ctx.measureText(c).width);
+  const space = -2.8 + 9 * (1 - focus);
+  const width = widths.reduce((a, b) => a + b) + space * (name.length - 1);
+  // Fade before the outer letters reach either edge on narrow screens.
+  ctx.globalAlpha = opacity * (1 - ease(width * size / 64, w * .83, w * .99));
+  ctx.translate(w / 2, y);
   ctx.scale(size / 64, size / 64);
   let left = -width / 2;
-  widths.forEach((advance, i) => {
-    // Keep each glyph at its natural width and height throughout the reveal.
-    const phase = time - i * 49;
-    const rise = 1 - ease(phase, 455, 970);
-    const release = ease(time - i * 16, 1860, 2200);
-    const spread = 1 - ease(time, 480, 1140);
-    ctx.save();
-    ctx.globalAlpha = (1 - rise) * (1 - release);
-    ctx.translate(left + advance / 2 + (i - 3) * 7 * spread, -22 + 28 * rise + release * 9);
-    ctx.fillText(text[i], -advance / 2, 22);
-    ctx.restore();
-    left += advance + space;
-  });
+  for (let i = 0; i < name.length; i++) {
+    ctx.fillText(name[i], left, 0);
+    left += widths[i] + space;
+  }
   ctx.restore();
 }
 
@@ -44,67 +34,63 @@ export function createIntro(svg) {
   );
   if (!wing) throw new Error('Missing Sandesh logo paths');
 
-  return function frame(ctx, w, h, time, dark, target) {
-    const title = Math.min(w * .139, h * .13, 66);
-    const mark = title * 2.17;
-    const pull = 1 - ease(time, -30, 880);
-    const seat = ease(time, 285, 950);
-    const zoom = 1 + .13 * ease(time, 1660, 2230);
-    const land = ease(time, 2060, duration);
-    const fade = ease(time, 2120, 2570);
-    const size = mark * zoom * Math.pow(2.84, pull);
-    const y = h / 2 - title * .68 * seat * zoom;
-    const x = w / 2;
-    const palette = dark ? ['#30bbb8', '#91edbb', '#39d8b8'] : ['#007978', '#6cde9c', '#00b89e'];
-
-    function bird(cx, cy, width, colors) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(width / 976, width / 976);
-      ctx.translate(-627, -641);
-      ctx.fillStyle = colors[0];
-      ctx.fill(head);
-      ctx.fill(beak);
-      ctx.fill(fold);
-      ctx.fillStyle = colors[1];
-      ctx.fill(tail);
-      ctx.fillStyle = colors[2];
-      ctx.fill(wing);
-      ctx.restore();
-    }
-
-    // The two flat colourways trade places across the same silhouette.
-    // Both drawings share a centre and scale, keeping the edges aligned.
-    ctx.clearRect(0, 0, w, h);
-    ctx.save();
-    const change = ease(time, 135, 880);
-    if (change < 1) {
-      const ivory = dark ? '#bff9e8' : '#f6fffa';
-      ctx.fillStyle = dark ? '#064647' : '#007978';
-      ctx.fillRect(0, 0, w, h);
-      bird(x, y, size, [ivory, ivory, ivory]);
-      const slope = Math.min(w * .27, h * .36);
-      const edge = h + slope - (h + slope) * change;
-      ctx.beginPath();
-      ctx.moveTo(0, edge);
-      ctx.lineTo(w, edge - slope);
-      ctx.lineTo(w, h);
-      ctx.lineTo(0, h);
-      ctx.closePath();
-      ctx.clip();
-    }
-    ctx.globalAlpha = 1 - fade;
+  return function frame(ctx, w, h, time, dark) {
+    const font = Math.min(w * .139, h * .13, 66);
+    const rest = font * 2.17 / 976;
+    // Use logarithmic scale so equal moments travel equal ratios on a
+    // portrait phone and a wide desktop. Ease into a brief, legible hold.
+    const retreat = 1 - ease(time, -80, 930);
+    const pull = retreat * (.62 + .38 * retreat);
+    const push = ease(time, 1610, duration);
+    const start = Math.max(w / 508, h / 525);
+    const end = Math.max(w / 320, h / 164);
+    const scale = rest * Math.pow(start / rest, pull) * Math.pow(end / rest, push);
+    const focus = ease(time, 510, 1050);
+    const centerY = h / 2 - font * .68 * ease(time, 355, 925) * (1 - push);
+    const focusX = 627 + 104 * pull - 25 * push;
+    const focusY = 641 + 15 * pull + 59 * push;
     ctx.fillStyle = dark ? '#0b191d' : '#fafbf8';
     ctx.fillRect(0, 0, w, h);
-    wordmark(ctx, x, y + (mark / 2 + title * .99) * zoom, title * zoom, time, dark);
 
-    ctx.globalAlpha = target ? 1 : 1 - fade;
-    const cx = mix(x, target?.x ?? x, land), cy = mix(y, target?.y ?? y, land);
-    const width = mix(size, target?.size ?? size * 1.64, land);
-    bird(cx, cy, width, palette);
-    if (target?.image?.naturalWidth && land > .75) {
-      ctx.globalAlpha = ease(land, .75, 1);
-      ctx.drawImage(target.image, cx - width / 2, cy - width / 2, width, width);
+    // The entire word settles into focus together. On the way out it stays
+    // attached to the mark until the camera passes it, without clipping.
+    const magnification = scale / rest;
+    const opacity = ease(time, 535, 955) * (1 - ease(magnification, 1.12, 1.76));
+    wordmark(ctx, w, centerY + font * 2.075 * magnification,
+      font * magnification, focus, opacity, dark);
+
+    ctx.save();
+    ctx.translate(w / 2, centerY);
+    ctx.scale(scale, scale);
+    ctx.translate(-focusX, -focusY);
+
+    // Colour stays flat at rest. During the close-up a band of adjoining
+    // teal and mint tones crosses the same paths, with no extra shapes.
+    const wash = (base, accent) => {
+      if (!retreat) return base;
+      const offset = 1220 * (1 - retreat);
+      const ink = ctx.createLinearGradient(240 + offset, 440, 1080 + offset, 850);
+      ink.addColorStop(0, base);
+      ink.addColorStop(.52, accent);
+      ink.addColorStop(1, base);
+      return ink;
+    };
+    ctx.fillStyle = dark ? wash('#30bbb8', '#49d7c0') : wash('#007978', '#009a92');
+    ctx.fill(head);
+    ctx.fill(beak);
+    ctx.fill(fold);
+    ctx.fillStyle = dark ? wash('#91edbb', '#b1f3c5') : wash('#6cde9c', '#96e9a0');
+    ctx.fill(tail);
+    ctx.fillStyle = dark ? wash('#39d8b8', '#64f1bf') : wash('#00b89e', '#17d4a7');
+    ctx.fill(wing);
+
+    // The zoom finishes inside the wing. Cut through its exact silhouette
+    // so the last frames expose the live app without a second screen.
+    if (push > .29) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = ease(push, .29, .64);
+      ctx.fillStyle = '#000';
+      ctx.fill(wing);
     }
     ctx.restore();
   };
