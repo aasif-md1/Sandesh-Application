@@ -107,7 +107,7 @@ button svg, .ib { flex:none; }
 .empty p { font-size:15px; }
 .empty-lock { display:inline-flex; align-items:center; gap:6px; color:var(--mu); margin-top:30px; }
 .postcard { position:relative; width:min(254px,78%); margin:14px 0 30px; transform:rotate(-4deg); }
-.postcard .landscape { display:block; box-sizing:content-box; width:calc(100% - 16px); aspect-ratio:800/550; color-scheme:light; background:#fbebbf; border-radius:5px; border:8px solid #fffdf3; box-shadow:0 10px 24px #0c32261a,0 0 1px 1px #123b2c12; margin:0; }
+.postcard .landscape { display:block; box-sizing:content-box; width:calc(100% - 16px); aspect-ratio:800/555; color-scheme:light; background:#fbebbf; border-radius:5px; border:8px solid #fffdf3; box-shadow:0 10px 24px #0c32261a,0 0 1px 1px #123b2c12; margin:0; }
 .postcard::before { content:""; position:absolute; inset:0; background:#f3e2c3; border:7px solid #fffdf3; transform:rotate(10deg); z-index:-1; box-shadow:0 3px 15px #0c32261c; }
 /* Conversation */
 .shell .toast { bottom:calc(94px + env(safe-area-inset-bottom)); pointer-events:none; }
