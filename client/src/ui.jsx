@@ -1,3 +1,4 @@
+import { android, saveFileToDevice, usePhoneBack } from './mobile.js';
 import { isPhoto } from './photos.js';
 import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
@@ -63,6 +64,7 @@ export async function copyText(text, notify) {
 function useDialog(onClose) {
   const ref = useRef();
   const close = useRef(onClose);
+  usePhoneBack(50, () => close.current());
   close.current = onClose;
   const opener = useRef(document.activeElement);
   useLayoutEffect(() => {
@@ -119,7 +121,12 @@ export function ImageLightbox({ src, alt, onClose }) {
         <header className="lightbox-head">
           <span>{alt || 'Photo'}</span>
           <div className="lightbox-actions">
-            <a href={src} download={'sandesh-image.' + src.slice(11, src.indexOf(';'))} className="ib sm" title="Download">
+            <a href={src} download={'sandesh-image.' + src.slice(11, src.indexOf(';'))} className="ib sm" title="Download"
+              onClick={android ? async event => {
+                event.preventDefault();
+                const bytes = Uint8Array.from(atob(src.split(',')[1]), c => c.charCodeAt(0));
+                if (!await saveFileToDevice(new Blob([bytes]), event.currentTarget.download)) window.alert('Photo was not saved.');
+              } : undefined}>
               <Download size={18} />
             </a>
             <button className="ib sm" onClick={onClose} title="Close">

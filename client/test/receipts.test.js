@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { act, createElement } from 'react';
+import { newerReceipt, useViewReceipts } from '../src/receipts.js';
+import { messageGesture } from '../src/messageGesture.js';
+
+test('out-of-order notifications never downgrade a receipt', () => {
+  assert.equal(newerReceipt('read', 'delivered'), 'read');
+  assert.equal(newerReceipt('delivered', 'sent'), 'delivered');
+  assert.equal(newerReceipt('sent', 'read'), 'read');
+  assert.equal(newerReceipt('read', undefined), 'read');
+});
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+test('only focused, visible message bubbles confirm a view, once per chat', async t => {
+  const { window } = new JSDOM('<div id="root"></div><div id="list"><div data-confirm-view="one"></div></div>', { pretendToBeVisual: true });
+  const { document } = window;
+  Object.assign(globalThis, { window, document, MutationObserver: window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true });
+  const box = { current: document.querySelector('#list') };
+  const bubble = box.current.firstChild;
+  let focused = false;
+  document.hasFocus = () => focused;
+  document.elementFromPoint = () => bubble;
+  box.current.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
+  bubble.getBoundingClientRect = () => ({ left: 5, width: 80, top: 10, bottom: 70, height: 60 });
+  globalThis.IntersectionObserver = window.IntersectionObserver = class {
+    constructor(cb) { this.notify = cb; }
+    observe(target) { this.notify([{ target, isIntersecting: true }]); }
+    unobserve() {}
+    disconnect() {}
+  };
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    window.close();
+    for (const k of ['window','document','MutationObserver','IntersectionObserver','IS_REACT_ACT_ENVIRONMENT']) delete globalThis[k];
+  });
+  const calls = [];
+  const socket = { connected: true, auth: { uid: 'u' }, timeout: () => ({
+    emitWithAck: async (...args) => { calls.push(args); return { ok: true }; }
+  }) };
+  function Thread({ off }) {
+    useViewReceipts({ box, roomId: 'r', uid: 'u', msgs: [{}], off, socket });
+    return null;
+  }
+  await act(async () => root.render(createElement(Thread)));
+  await delay(530);
+  assert.equal(calls.length, 0);
+  focused = true;
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  document.body.append(dialog);
+  window.dispatchEvent(new window.Event('focus'));
+  await delay(530);
+  assert.equal(calls.length, 0);
+  dialog.remove();
+  await delay(530);
+  assert.deepEqual(calls, [['message:viewed', { roomId: 'r', ids: ['one'] }]]);
+  await act(async () => root.render(createElement(Thread)));
+  await delay(530);
+  assert.equal(calls.length, 1);
+});
+
+test('hold opens options without zooming, dragging cancels hold, swipe still replies', async t => {
+  const { window } = new JSDOM('<div data-actions><button><img></button></div>');
+  const { document } = window;
+  Object.assign(globalThis, { window, document });
+  Object.defineProperty(document, 'hidden', { value: false });
+  t.after(() => { window.close(); delete globalThis.window; delete globalThis.document; });
+  const actions = [];
+  const handlers = messageGesture(() => actions.push('menu'), () => actions.push('reply'));
+  const touch = (x,y) => ({ currentTarget: document.querySelector('div'), target: document.querySelector('img'),
+    touches: [{ clientX: x, clientY: y }] });
+  handlers.onTouchStart(touch(90, 40));
+  await delay(510);
+  handlers.onTouchEnd(touch(90,40));
+  handlers.onClickCapture({ ...touch(90,40), preventDefault: () => actions.push('no-zoom'), stopPropagation() {} });
+  handlers.onTouchStart(touch(90,40));
+  handlers.onTouchMove(touch(95,110));
+  handlers.onTouchEnd(touch(95,110));
+  handlers.onTouchStart(touch(90,40));
+  handlers.onTouchMove(touch(165,42));
+  handlers.onTouchEnd(touch(165,42));
+  await delay(500);
+  assert.deepEqual(actions, ['menu', 'no-zoom', 'reply']);
+});

@@ -23,8 +23,21 @@ export async function photo(value, avatar = false) {
   throw Object.assign(new Error('Choose a smaller JPEG, PNG or WebP image.'), { status: 400, photoError: true });
 }
 
-export function presentMessage(message) {
+export function receiptStage(message) {
+  if (message.deleted || !Array.isArray(message.waitingFor) || !Array.isArray(message.unseenBy)) return;
+  return message.waitingFor.length ? 'sent' : message.unseenBy.length ? 'delivered' : 'read';
+}
+
+export function presentMessage(message, viewer) {
   if (!message) return null;
+  if (viewer && !message.deleted) {
+    if (String(message.sender?._id || message.sender) === viewer) {
+      const stage = receiptStage(message);
+      if (stage) message.receipt = stage;
+    } else if (message.unseenBy?.includes(viewer)) message.canConfirmView = true;
+  }
+  delete message.waitingFor;
+  delete message.unseenBy;
   delete message.pending;
   if (message.sender) message.sender.avatar = safeImage(message.sender.avatar);
   if (message.deleted || message.delivered || message.ciphertext || message.archive || message.historyUnavailable) {

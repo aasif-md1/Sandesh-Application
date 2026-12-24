@@ -7,8 +7,8 @@ export function selectChats(rooms, prefs, view, filter, query, archived, preview
     if (filter === 'groups' && room.type === 'dm') return false;
     if (filter === 'direct' && room.type !== 'dm') return false;
     if (!needle) return true;
-    const { title, peer } = view(room);
-    return [title, peer?.username, previews ? room.last?.text : undefined].some(v => v?.toLowerCase().includes(needle));
+    const { title, peer, self } = view(room);
+    return [title, peer?.username, self ? "Message yourself" : undefined, previews ? room.last?.text : undefined].some(v => v?.toLowerCase().includes(needle));
   }).sort((a, b) => Number(!!prefs[b._id]?.pinned) - Number(!!prefs[a._id]?.pinned));
 }
 

@@ -1,3 +1,4 @@
+import { usePhoneBack } from './mobile.js';
 import { useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, ChevronRight, Image as ImageIcon, X } from 'lucide-react';
 import { selection, surface } from './wallpaper.js';
@@ -7,6 +8,7 @@ export function SidePanel({ title, back, close, children, right = false }) {
   const panel = useRef();
   const navigate = useRef();
   navigate.current = back || close;
+  usePhoneBack(30, back || close);
 
   useLayoutEffect(() => {
     const opener = document.activeElement;

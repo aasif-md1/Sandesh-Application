@@ -10,6 +10,8 @@ const DEF = {
   enterSend: true,
   sound: true,
   previews: true,
+  swipeReply: true,
+  keepArchived: true,
   typing: true,
   autoLock: false,
   desktop: false,

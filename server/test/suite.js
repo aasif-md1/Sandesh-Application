@@ -721,6 +721,7 @@ export function runChatTests(mongo) {
       }
       const get = async id => (await request(path, chris)).result.find(row => row._id === id);
       const id = await save('Personal train booking');
+      assert.equal((await get(id)).receipt, undefined);
       assert.equal((await get(id)).ciphertext, undefined);
       assert.equal((await device.open(await get(id))).text, 'Personal train booking');
       const identity = keys.get(chris._id);
@@ -735,6 +736,68 @@ export function runChatTests(mongo) {
       assert.equal((await linked.open(row)).text, 'Pick up tea on the way');
       assert.equal((await open()).result.unread, 0);
       s.disconnect();
+    });
+
+    await t.test('author-only receipts require a saved copy and a separate visible-message confirmation', async () => {
+      const direct = (await request('/dm/connect', alice, { username: chris.username, code: chris.userCode })).result;
+      const roomId = direct._id;
+      const c = (await connect(chris)).s;
+      const packet = await encryptFor(alice, direct, { text: 'Receipt test' });
+      const ids = [packet.messageId];
+      const page = async user => (await request('/rooms/' + roomId + '/messages', user)).result.at(-1);
+      assert.ok((await send(a, 'message:send', packet)).ok);
+      assert.equal((await page(alice)).receipt, 'sent');
+      const incoming = await page(chris);
+      assert.equal(incoming.receipt, undefined);
+      assert.equal(incoming.canConfirmView, true);
+      for (const field of ['pending', 'unseenBy', 'waitingFor']) assert.equal(incoming[field], undefined);
+      assert.ok((await send(b, 'message:viewed', { roomId, ids })).error);
+      await send(c, 'read', { roomId });
+      await transports.get(alice).receive();
+      assert.equal((await page(alice)).receipt, 'sent');
+      const events = [];
+      a.on('message:receipts', batch => events.push(...batch.filter(x => x.roomId === roomId)));
+      await transports.get(chris).receive();
+      const delivered = await page(alice);
+      assert.equal(delivered.receipt, 'delivered');
+      assert.ok(delivered.ciphertext, 'another linked device is still offline');
+      await request('/me/activity', chris, { hidden: true }, 'PATCH');
+      await send(c, 'message:viewed', { roomId, ids });
+      assert.equal((await page(alice)).receipt, 'delivered');
+      await request('/me/activity', chris, { hidden: false }, 'PATCH');
+      await send(c, 'message:viewed', { roomId, ids });
+      await send(c, 'message:viewed', { roomId, ids });
+      assert.equal((await page(alice)).receipt, 'read');
+      assert.equal((await page(chris)).canConfirmView, undefined);
+      await send(a, 'read', { roomId });
+      assert.deepEqual(events, ['delivered','read'].map(receipt => ({ messageId: ids[0], roomId, receipt })));
+      c.disconnect();
+    });
+
+    await t.test('group receipts use the original audience, without exposing partial read activity', async () => {
+      const group = (await request('/rooms', alice, { type: 'private', name: 'Planning' })).result;
+      for (const user of [bob, chris]) {
+        assert.equal((await request('/rooms/join', user, { code: group.code })).status, 200);
+      }
+      const roomId = group._id;
+      const roster = (await request('/rooms', alice)).result.find(r => r._id === roomId);
+      const c = (await connect(chris)).s;
+      const packet = await encryptFor(alice, roster, { text: 'Group receipt test' });
+      const ids = [packet.messageId];
+      const status = async () => (await request('/rooms/' + roomId + '/messages', alice)).result[0].receipt;
+      assert.ok((await send(a, 'message:send', packet)).ok);
+      await transports.get(bob).receive();
+      await send(b, 'message:viewed', { roomId, ids });
+      assert.equal(await status(), 'sent');
+      await transports.get(chris).receive();
+      assert.equal(await status(), 'delivered');
+      await send(c, 'message:viewed', { roomId: dm._id, ids });
+      assert.equal(await status(), 'delivered');
+      await send(c, 'message:viewed', { roomId, ids });
+      assert.equal(await status(), 'read');
+      assert.ok((await send(a, 'message:delete', { messageId: packet.messageId })).ok);
+      assert.equal(await status(), undefined);
+      c.disconnect();
     });
 
     await t.test('Gmail OTP binds a browser, enforces attempts and rejects expired or superseded codes', async () => {

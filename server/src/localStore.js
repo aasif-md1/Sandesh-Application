@@ -377,12 +377,13 @@ export const LocalRoom = {
 };
 
 export const LocalMessage = {
-  settle(targets, filter) {
+  settle(targets, filter, savedBy) {
     let changed = false;
     for (const row of store.messages) {
       if (!row.pending?.some(t => targets.includes(t)) || !matches(row, filter)) continue;
       changed = true;
       row.pending = row.pending.filter(t => !targets.includes(t));
+      if (savedBy && row.waitingFor) row.waitingFor = row.waitingFor.filter(id => id !== savedBy);
       if (!row.pending.length) {
         delete row.pending;
         delete row.ciphertext;
@@ -394,6 +395,12 @@ export const LocalMessage = {
   },
   async countDocuments(filter = {}) {
     return store.messages.filter(m => matches(m, filter)).length;
+  },
+  async confirmViews(filter, uid) {
+    for (const row of store.messages) {
+      if (matches(row, filter)) row.unseenBy = row.unseenBy.filter(id => id !== uid);
+    }
+    persist();
   },
   async create(data) {
     const _id = data._id;
@@ -424,6 +431,7 @@ export const LocalMessage = {
     const chain = {
       sort(opt) { sortOpt = opt; return chain; },
       limit(l) { lim = l; return chain; },
+      select() { return chain; },
       populate(opt) { return chain; },
       lean() {
         return {

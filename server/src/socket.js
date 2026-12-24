@@ -4,6 +4,7 @@ import { Room, Message, User } from './models.js';
 import { readSession } from './auth.js';
 import { validateEnvelope } from './encryption.js';
 import { validId } from './media.js';
+import { confirmViews } from './delivery.js';
 
 const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
 const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
@@ -138,7 +139,10 @@ export function attachSockets(io) {
       // Freeze the addressed devices. A later link gets history only through
       // an approved device-to-device transfer.
       const pending = room.members.flatMap(m => m.devices.map(d => m._id + ':' + d.curve));
-      const m = await Message.create({ pending, _id: messageId, room: roomId, sender: uid, ciphertext, ratchet: payload.ratchet, replyTo: replyTo || undefined });
+      const others = room.members.map(m => String(m._id)).filter(id => id !== uid);
+      const m = await Message.create({ pending, _id: messageId, room: roomId, sender: uid, ciphertext,
+        ...(others.length && { waitingFor: others, unseenBy: [...others] }),
+        ratchet: payload.ratchet, replyTo: replyTo || undefined });
       const last = { messageId, text: 'Encrypted message', at: m.createdAt, by: uid };
       const members = room.members.map(m => String(m._id));
       const result = await Room.updateOne({ _id: roomId, members: { $all: members, $size: members.length } },
@@ -157,7 +161,7 @@ export function attachSockets(io) {
       const roomId = String(m?.room);
       if (!m || String(m.sender) !== uid || !await member(roomId)) return { error: 'Cannot delete this message.' };
       await Message.findOneAndUpdate({ _id: messageId, sender: uid, room: roomId },
-        { $set: { deleted: true, pending: [], text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
+        { $set: { deleted: true, pending: [], waitingFor: null, unseenBy: null, text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
       const last = { messageId, text: 'Message deleted', at: m.createdAt, by: uid };
       const result = await Room.updateOne({ _id: roomId, $or: [
         { 'last.messageId': messageId }, { 'last.by': uid, 'last.at': new Date(m.createdAt).toISOString() }
@@ -168,6 +172,14 @@ export function attachSockets(io) {
     handle('typing', async ({ roomId, on }) => {
       if (typeof on === 'boolean' && await member(roomId) && await User.findOne({ _id: uid, hideActivity: { $ne: true } }).select('_id')) s.to('room:' + roomId).emit('typing', { roomId, uid, on });
     });
+    // Inbox "mark as read" and chat opens don't prove that a bubble was seen.
+    handle('message:viewed', async ({ roomId, ids }) => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 40 || !ids.every(validId) ||
+          !await member(roomId)) return { error: 'Invalid message selection.' };
+      if (!await User.findOne({ _id: uid, hideActivity: { $ne: true } }).select('_id')) return;
+      await confirmViews(io, uid, roomId, ids);
+    });
+
     handle('read', async ({ roomId }) => {
       if (await member(roomId)) {
         await Room.updateOne({ _id: roomId, members: uid }, { $set: { ['reads.' + uid]: new Date().toISOString() } });

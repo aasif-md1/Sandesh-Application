@@ -6,7 +6,7 @@
     "setup:mail": "node server/scripts/setup-mail.js",
     "install:all": "npm install && npm --prefix server install && npm --prefix client install",
     "dev": "concurrently -n api,web -c magenta,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
-    "test": "node --test client/test/wallpaper.test.js client/test/login.test.js && npm --prefix server test",
+    "test": "node --test --test-concurrency=1 client/test/wallpaper.test.js client/test/login.test.js client/test/android.test.js client/test/receipts.test.js && npm --prefix server test",
     "build": "npm --prefix client run build"
   },
   "devDependencies": {

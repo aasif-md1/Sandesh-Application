@@ -48,6 +48,9 @@ const messageSchema = new Schema({
   archive: Schema.Types.Mixed,
   ratchet: Schema.Types.Mixed,
   pending: { type: [String], default: undefined, select: false },
+  // Account-level indicators are independent of device-level queue cleanup.
+  waitingFor: { type: [String], default: undefined, select: false },
+  unseenBy: { type: [String], default: undefined, select: false },
   delivered: Boolean,
   replyTo: ref('Message'),
   deleted: Boolean,

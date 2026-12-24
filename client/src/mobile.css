@@ -1,0 +1,87 @@
+/* One continuous position for the notch, raised circle and icon lift. */
+@property --dock-index {
+  syntax:"<number>";
+  inherits:true;
+  initial-value:0;
+}
+.phone-tabs { display:none; }
+html:has(.launch) .phone-tabs > * { display:none; }
+.alert-offer { display:flex; gap:10px; align-items:center; color:var(--ink); background:var(--tint);
+  margin:10px 14px 0; padding:2px 5px 2px 14px; border-radius:15px; }
+.alert-offer > button:first-of-type { flex:1; text-align:left; font-size:13px; font-weight:650; min-height:40px; color:inherit; }
+.connection-state {
+  display:inline-flex; gap:6px; align-items:center; color:var(--ink);
+  font-size:12px; font-weight:600; line-height:18px;
+}
+.side-title .connection-state { display:flex; margin-top:1px; }
+@media (prefers-reduced-motion:reduce) { .connection-state .spin { animation:none; } }
+
+@media (max-width:760px) {
+  html[data-platform=android] .shell:not(.in-chat):not(.has-info) {
+    grid-template-rows:minmax(0,1fr) auto;
+    background:var(--panel);
+  }
+  html[data-platform=android] .shell .rail,
+  html[data-platform=android] .side .mobile-settings { display:none; }
+  html[data-platform=android] .shell:not(.in-chat):not(.has-info) .phone-tabs {
+    display:grid; grid-template-columns:repeat(4,1fr); grid-row:2; grid-column:1;
+    --pad:clamp(8px,calc(58px - 12.5vw),20px);
+    position:relative; isolation:isolate; height:68px; padding:16px var(--pad) 0; overflow:hidden;
+  }
+  html[data-platform=android] .shell.has-settings:not(:has(.settings-home)) .phone-tabs[data-page="settings"] { display:none; }
+  @media (max-height:520px) {
+    html[data-platform=android] .shell:not(.in-chat):has(input:focus,textarea:focus) .phone-tabs { display:none; }
+  }
+  .shell:has(.settings-home) .phone-tabs { background:color-mix(in srgb,var(--panel2) 85%,var(--panel)); }
+  /* Both the round button and its cutout travel along the same four equal columns. */
+  .dock-track {
+    position:absolute; inset:0 var(--pad); pointer-events:none; z-index:-1;
+    transform:translate3d(calc((var(--dock-index) - 1.5) * 25%),0,0);
+  }
+  .dock-track::before,.dock-track::after {
+    content:""; position:absolute; left:50%; transform:translateX(-50%); background:var(--brand);
+  }
+  .dock-track::before {
+    top:16px; width:1600px; height:54px;
+    clip-path:path("M0 0 H753 C766 0 768 11 771 20 A30 30 0 0 0 829 20 C832 11 834 0 847 0 H1600 V54 H0Z");
+  }
+  .dock-track::after {
+    top:3px; width:48px; height:48px; border-radius:50%;
+    background:linear-gradient(150deg,#00988f,var(--brand) 72%); box-shadow:0 2px 7px #003b4921;
+  }
+  .phone-tabs button { display:grid; place-items:center; min-width:0; color:white; }
+  .phone-tabs button > span {
+    display:grid; place-items:center; position:relative; height:44px; width:44px; border-radius:50%;
+    --distance:calc((var(--dock-index) - var(--tab)) * 31px);
+    --lift:max(0px,calc(17px - max(var(--distance),calc(-1 * var(--distance)))));
+    transform:translate3d(0,calc(2px - var(--lift)),0);
+  }
+  .phone-tabs button[aria-current] svg { stroke-width:2.1; fill:#ffffff18; }
+  .phone-tabs button:active { opacity:.8; }
+  .phone-tabs svg { display:block; overflow:visible; stroke-width:1.85; }
+  .phone-tabs b {
+    position:absolute; right:-6px; top:1px; background:white; color:var(--brand);
+    border-radius:12px; min-width:19px; padding:0 4px; font-size:10px; line-height:19px;
+    box-shadow:0 0 0 1.5px var(--brand);
+  }
+  .phone-tabs .avatar { box-shadow:0 0 0 2px white; }
+  @media (prefers-reduced-motion:no-preference) {
+    .phone-tabs { transition:--dock-index .43s cubic-bezier(.4,0,.16,1); }
+  }
+  html[data-platform=android] .ib { min-width:40px; min-height:40px; }
+  html[data-platform=android] .authcard .field input { font-size:16px; }
+  html[data-platform=android] .authcard .remember-browser { min-height:34px; }
+  html[data-platform=android] .side header { padding:16px 18px 12px; }
+  html[data-platform=android] .side header .fill { border-radius:14px; }
+  html[data-platform=android] button { touch-action:manipulation; }
+  .rooms:has(.first-chat) { display:flex; flex-direction:column; }
+  .first-chat {
+    display:flex; flex-direction:column; align-items:center; text-align:center; margin:auto;
+    padding:24px 16px 32px; color:var(--mu); font-size:14px; line-height:1.5; max-width:320px;
+  }
+  .first-chat .postcard { width:min(164px,48vw); margin:0 0 18px; display:block; }
+  .first-chat h3 { color:var(--tx); font-size:21px; letter-spacing:-.6px; margin-bottom:4px; }
+  .first-chat .cta { padding:0 19px; min-height:43px; border-radius:15px; margin-top:17px; gap:8px; }
+}
+@media (min-width:761px) { .first-chat { text-align:center; padding:26px 12px; } .first-chat .postcard { display:none; } .first-chat .cta { margin:18px auto; } }
+@media (max-height:570px) { .first-chat .postcard { display:none; } }

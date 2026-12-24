@@ -1,3 +1,5 @@
+import { Receipt } from './Receipt.jsx';
+import { receiptLabel } from './receipts.js';
 import { useState } from 'react';
 import { format } from 'date-fns';
 import {
@@ -17,7 +19,7 @@ export function RichText({ text }) {
     p.href ? <Outbound key={i} part={p}>{p.text}</Outbound> : p.text)}</span>;
 }
 
-export function ChatOptions({ title, flags, unread, change, close, mark, open }) {
+export function ChatOptions({ keepArchived, title, flags, unread, change, close, mark, open }) {
   const options = [
     [flags.pinned ? PinOff : Pin, flags.pinned ? 'Unpin chat' : 'Pin to top', () => change({ pinned: !flags.pinned })],
     [flags.muted ? Bell : BellOff, flags.muted ? 'Unmute notifications' : 'Mute notifications', () => change({ muted: !flags.muted })],
@@ -29,15 +31,19 @@ export function ChatOptions({ title, flags, unread, change, close, mark, open })
       <button onClick={open}><BookOpen />Open conversation</button>
       {options.map(([Icon, label, act]) => <button key={label} onClick={act}><Icon />{label}</button>)}
     </div>
-    <p className="tool-note">These choices stay on this browser. Archived chats stay in Archive until you move them back.</p>
+    <p className="tool-note">These choices stay on this device. {keepArchived ? 'Archived chats stay in Archive until you move them back.' : 'New messages move archived chats back to Chats.'}</p>
   </Modal>;
 }
 
-export function MessageOptions({ message, mine, starred, onStar, close, reply, forward, erase, notify }) {
+export function MessageOptions({ message, self, group, mine, starred, onStar, close, reply, forward, erase, notify }) {
+  const stage = self ? 'saved' : message.receipt || 'sent';
   return <Modal title="Message" onClose={close}>
-    <div className="snippet">
+    <div className="snippet message-summary">
       <b>{mine ? 'You' : message.sender.name}</b> <DateLabel date={message.createdAt} />
       <p dir="auto">{preview(message)}</p>
+      {mine && <div className="message-status">
+        <Receipt stage={stage} group={group}/>{receiptLabel(stage, group)}
+      </div>}
     </div>
     <div className="action-list">
       <button onClick={reply}><CornerUpLeft />Reply</button>
@@ -49,23 +55,29 @@ export function MessageOptions({ message, mine, starred, onStar, close, reply, f
   </Modal>;
 }
 
-export function ForwardPicker({ close, rooms, getView, choose, drafts, sending }) {
+export function ForwardPicker({ close, rooms, selfButton, getView, choose, drafts, sending }) {
   const [q, setQ] = useState('');
-  const list = rooms.filter(r => getView(r).title.toLowerCase().includes(q.trim().toLowerCase()));
+  const query = q.trim().toLowerCase();
+  const list = rooms.filter(r => {
+    const { title, self } = getView(r);
+    return title.toLowerCase().includes(query) || (self && 'message yourself'.includes(query));
+  });
+  const offerSelf = selfButton && ('message yourself'.includes(query) || 'you'.includes(query));
   return <Modal title="Forward to" onClose={close}>
     <label className="search tool-search"><Search size={17} /><input autoFocus aria-label="Find destination"
       value={q} onChange={e => setQ(e.target.value)} placeholder="Find a chat" /></label>
     <p className="tool-note">Review the message in the new chat before sending. Finish existing drafts first.</p>
+    {offerSelf && selfButton(choose)}
     <div className="plist">{list.map(room => {
-      const { title, color, avatar } = getView(room);
+      const { title, color, avatar, self, peer } = getView(room);
       const draft = drafts[room._id];
       const busy = !!(draft?.text || draft?.image || draft?.voice || sending[room._id]);
       return <button key={room._id} disabled={busy} onClick={() => choose(room)}>
-        <Avatar name={title} color={color} avatar={avatar} size={40} />
-        <span><b>{title}</b><small>{busy ? 'Draft in progress' : room.type === 'public' ? 'Public room · anyone can join' : room.type === 'dm' ? 'Direct chat' : 'Private room'}</small></span>
+        <Avatar name={self ? peer.name : title} color={color} avatar={avatar} size={40} />
+        <span><b>{title}</b><small>{busy ? 'Draft in progress' : self ? 'Message yourself' : room.type === 'public' ? 'Public room · anyone can join' : room.type === 'dm' ? 'Direct chat' : 'Private room'}</small></span>
         <ChevronRight className="end-icon" size={16} />
       </button>;
-    })}{!list.length && <p className="none">No matching chats.</p>}</div>
+    })}{!offerSelf && !list.length && <p className="none">No matching chats.</p>}</div>
   </Modal>;
 }
 
@@ -87,7 +99,7 @@ export function Library({ close, rows, stars, jump, viewImage, more, loadMore, p
       <input placeholder="Find by text or sender" aria-label="Filter shared items" value={query} onChange={e => setQuery(e.target.value)} />
       {query && <button onClick={() => setQuery('')} aria-label="Clear filter"><X size={16} /></button>}
     </label>
-    {tab === 'Starred' && <p className="tool-note">Stars are private to this browser.</p>}
+    {tab === 'Starred' && <p className="tool-note">Stars are private to this device.</p>}
     <div className={tab === 'Photos' ? 'media-grid' : 'library-list'}>
       {list.map(m => tab === 'Photos' ? <button key={m._id} onClick={() => viewImage(m.image)}>
         <img loading="lazy" src={m.image} alt={'Photo from ' + m.sender.name} /></button>

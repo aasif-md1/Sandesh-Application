@@ -97,6 +97,12 @@ Update every browser before testing. For messages sent after this release, the s
 
 The last receipt removes the encrypted payload and per-device key packets from the live message record. The remaining index holds IDs, sender, room, times, reply links, delivery state and the signature used to locate authenticated local content. A disconnected browser or failed write leaves delivery pending without an expiry. Leaving a room or unlinking a browser releases its outstanding deliveries. These rules do not bulk-delete older messages, provider snapshots or files on other devices.
 
+### Message status
+
+Hold a message on a touchscreen or select its timestamp for actions and the status label. A closed envelope means sent. The check on the envelope means at least one device for each original recipient saved a copy. An open teal envelope means each recipient also confirmed the decrypted bubble was visible in a focused conversation. This does not prove that a person read the text. Personal messages use a bookmark.
+
+For new messages, the server tracks which recipient account IDs still owe each confirmation. Only the sender receives the aggregate status. With **Hide my activity** enabled, viewed confirmations are suppressed. Older clients, users who leave and hidden activity can keep a status from advancing. Opening the conversation, marking the inbox as read or unlinking a device cannot advance the sender's status by themselves. Earlier history is not retroactively marked read.
+
 In **Settings → Account**, request persistent storage where available. Keep your browser profile and transfer chats before switching devices. For a second copy, download an encrypted backup of readable v2 messages in accessible chats (32 MB file limit). Store the recovery key separately. Restore in the same account with the room index still available. The file cannot recover a deleted account. Existing copies and deleted messages are skipped. A downloaded file can outlive later deletions. Access to the account private key and file can expose its history.
 
 **Hide my activity** hides online, last seen and typing from other users. The service still processes connections. **Auto-lock** is optional and locks all Sandesh tabs in this browser profile after five minutes idle, including time while the browser is closed. Locking closes chat views and clears drafts. It does not sign out other tabs or replace a device screen lock.

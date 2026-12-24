@@ -1,10 +1,39 @@
 import { parseContact } from './inbox.js';
-import { useEffect, useState } from 'react';
-import { UserRound, Hash, Lock, KeyRound, ShieldCheck, Copy, Check, Send } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronRight, UserRound, Hash, Lock, KeyRound, ShieldCheck, Copy, Check, Send } from 'lucide-react';
 import { api, errMsg } from './api.js';
 import { Avatar, Modal, copyText } from './ui.jsx';
 
-export default function NewChat({ me, onClose, onDone, notify }) {
+export function MessageYourself({ me, existing, onDone, notify }) {
+  const pending = useRef(null);
+  const [opening, setOpening] = useState(false);
+  useEffect(() => () => pending.current?.abort(), []);
+  const open = async () => {
+    if (pending.current) return;
+    if (existing) return onDone(existing);
+    const controller = new AbortController();
+    pending.current = controller;
+    setOpening(true);
+    try {
+      const { data } = await api.post('/dm/self', {}, { signal: controller.signal });
+      if (data?.type !== 'dm' || data.members?.length !== 1 || data.members[0]._id !== me._id)
+        throw new Error('Could not open your personal chat.');
+      if (!controller.signal.aborted) onDone(data);
+    } catch (error) {
+      if (!controller.signal.aborted) notify(errMsg(error));
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setOpening(false);
+    }
+  };
+  return <button className="personal-chat" type="button" disabled={opening} onClick={open}>
+    <Avatar name={me.name} color={me.color} avatar={me.avatar} size={40} />
+    <span><b>{me.name} (You)</b><small>{opening ? 'Opening…' : 'Message yourself'}</small></span>
+    <ChevronRight size={18} />
+  </button>;
+}
+
+export default function NewChat({ me, selfButton, onClose, onDone, notify }) {
   const [tab, setTab] = useState('dm');
   const [targetUsername, setTargetUsername] = useState('');
   const [targetCode, setTargetCode] = useState('');
@@ -88,6 +117,7 @@ export default function NewChat({ me, onClose, onDone, notify }) {
 
       {tab === 'dm' && (
         <div className="stack">
+          {selfButton}
           {/* Privacy Explanation Banner */}
           <div className="privacy-card">
             <div className="privacy-head">
@@ -125,7 +155,6 @@ export default function NewChat({ me, onClose, onDone, notify }) {
                   onChange={(e) => setTargetUsername(e.target.value.trim().replace(/^@/, '').toLowerCase())}
                   maxLength={21} autoCapitalize="none" spellCheck={false}
                   placeholder="Enter their username"
-                  autoFocus
                   required
                 />
               </div>

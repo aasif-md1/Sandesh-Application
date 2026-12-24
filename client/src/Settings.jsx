@@ -1,4 +1,6 @@
+import { android, useAlertState, changePhoneAlerts, openAlertSettings } from './mobile.js';
 import { changeDevicePassword } from './vault.js';
+import { SettingsHome, ChatPreferences, phoneTitle } from './PhoneSettings.jsx';
 import HistoryStorage from './HistoryStorage.jsx';
 import Wallpapers from './Wallpapers.jsx';
 import { acceptedTypes, preparePhoto } from './photos.js';
@@ -8,6 +10,7 @@ import {
   Palette,
   MessageSquare,
   Bell,
+  SlidersHorizontal,
   Shield,
   Sun,
   Moon,
@@ -25,12 +28,12 @@ import { SidePanel, PanelLink } from './SidePanel.jsx';
 import { Avatar, GRAD, copyText } from './ui.jsx';
 
 const Switch = ({ on, set, label, hint }) => (
-  <div className="srow">
-    <div>
+  <label className="srow">
+    <span>
       <b>{label}</b>
       {hint && <small>{hint}</small>}
-    </div>
-    <button
+    </span>
+    <button type="button"
       role="switch"
       aria-label={label}
       aria-checked={on}
@@ -39,7 +42,7 @@ const Switch = ({ on, set, label, hint }) => (
     >
       <i />
     </button>
-  </div>
+  </label>
 );
 
 const ACC = {
@@ -57,7 +60,7 @@ const TABS = [
   ['look', 'Appearance', Palette, 'Theme, accent colour and text size'],
   ['wallpaper', 'Wallpapers', ImageIcon, 'Default chat background'],
   ['chat', 'Chats', MessageSquare, 'Typing, previews and sending'],
-  ['notif', 'Notifications', Bell, 'Sound and desktop alerts'],
+  ['notif', 'Notifications', Bell, android ? 'Message alerts and sounds' : 'Sound and desktop alerts'],
   ['account', 'Account', Shield],
 ];
 
@@ -68,22 +71,22 @@ function Devices({ current, unlink, notify, onSync }) {
     api.get('/me/devices').then(r => setDevices(r.data)).catch(e => setError(errMsg(e)));
   }, []);
   const remove = async curve => {
-    if (!window.confirm('Unlink this browser? It will miss pending and future deliveries. Its saved history stays on it.')) return;
+    if (!window.confirm('Unlink this device? It will miss pending and future deliveries. Its saved history stays on it.')) return;
     try {
       await unlink(curve);
       setDevices(list => list.filter(d => d.curve !== curve));
-      notify('Browser unlinked.');
+      notify('Device unlinked.');
     } catch (e) { setError(errMsg(e)); }
   };
   return <section className="stack">
-    <b>Linked browsers · {devices.length}/5</b>
-    <small>New messages arrive on all linked devices. Transfer earlier chats before clearing site data. Keep the device with your history open.</small>
+    <b>Linked devices · {devices.length}/5</b>
+    <small>New messages arrive on all linked devices. Transfer earlier chats before clearing {android ? 'app' : 'site'} data. Keep the device with your history open.</small>
     {onSync && <button className="cta slim" disabled={devices.length < 2} onClick={onSync}>
       <RefreshCw size={16} /> Sync history to this device
     </button>}
     {error && <small role="alert">{error}</small>}
     {devices.map(({ curve }) => <div className="srow" key={curve}>
-      <div><b>{current === curve ? 'This browser' : 'Linked browser'}</b>
+      <div><b>{current === curve ? 'This device' : 'Linked device'}</b>
         <small><code>{curve.slice(0, 12)}…{curve.slice(-5)}</code></small></div>
       {current !== curve && <button className="danger" onClick={() => remove(curve)}>Unlink</button>}
     </div>)}
@@ -91,6 +94,9 @@ function Devices({ current, unlink, notify, onSync }) {
 }
 
 export default function Settings({ onLock, historyStorage, device, unlink, onSync, pendingSync, accountOnly, profileOnly, me, setMe, s, set, onClose, onLogout, notify }) {
+  const alerts = useAlertState();
+  const [query, search] = useState('');
+  const [parent, setParent] = useState(null);
   const [tab, setTab] = useState(accountOnly ? 'account' : profileOnly ? 'profile' : null);
   const [p, setP] = useState({
     name: me.name,
@@ -168,13 +174,16 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
   };
 
   const profile = tab === 'profile';
-  const title = profile ? 'Profile' : TABS.find(([id]) => id === tab)?.[1] || 'Settings';
-  const back = tab && !profileOnly && !accountOnly ? () => setTab(null) : null;
+  const allAccount = tab === 'account' && (!android || accountOnly);
+  const title = profile ? 'Profile' : (android && phoneTitle(tab)) || TABS.find(([id]) => id === tab)?.[1] || 'Settings';
+  const back = tab && !profileOnly && !accountOnly ? () => { setTab(parent); setParent(null); } : null;
   const dirty = p.name !== me.name || p.bio !== (me.bio || '') || p.avatar !== (me.avatar || '') || p.color !== me.color;
   return (
     <SidePanel title={title} back={back} close={onClose}>
       {pendingSync && <button className="cta slim" onClick={onClose}>Review history sync request</button>}
-      {!tab && <>
+      {!tab && android && <SettingsHome me={me} go={setTab} query={query} search={search}
+        copyCode={copyCode} copied={codeCopied} />}
+      {!tab && !android && <>
         <button className="profile-link" onClick={() => setTab('profile')}>
           <Avatar name={me.name} color={me.color} avatar={me.avatar} size={58} />
           <span><b>{me.name}</b><small>@{me.username}</small></span>
@@ -190,7 +199,7 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
         </section>
         <section className="panel-section">
           <h3>Security</h3>
-          <PanelLink label="Account" icon={Shield} hint="Privacy, lock, backups and linked browsers" onClick={() => setTab('account')} />
+          <PanelLink label="Account" icon={Shield} hint="Privacy, lock, backups and linked devices" onClick={() => setTab('account')} />
         </section>
       </>}
 
@@ -283,7 +292,7 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                 ))}
               </div>
 
-              <div className="lbl">Text size</div>
+              {!android && <><div className="lbl">Text size</div>
               <div className="seg">
                 {[
                   ['sm', 'Small'],
@@ -299,7 +308,7 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                     {l}
                   </button>
                 ))}
-              </div>
+              </div></>}
             </>
           )}
 
@@ -307,7 +316,9 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
           {tab === 'wallpaper' && <Wallpapers settings={s} save={set} />}
 
           {/* CHAT TAB */}
-          {tab === 'chat' && (
+          {tab === 'chat' && android && <ChatPreferences s={s} set={set} Switch={Switch}
+            go={id => { setParent('chat'); setTab(id); }} />}
+          {tab === 'chat' && !android && (
             <>
             <Switch
               on={s.enterSend}
@@ -327,18 +338,26 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
           {/* NOTIFICATION TAB */}
           {tab === 'notif' && (
             <>
+              {android && <>
+                <Switch on={alerts === 'on'} set={changePhoneAlerts} label="Message notifications"
+                  hint={alerts === 'blocked' ? 'Tap to allow alerts in Android settings.' :
+                    'Show a private alert for new messages. Muted chats stay silent.'}/>
+              </>}
               <Switch
                 on={s.sound}
                 set={(v) => set({ sound: v })}
                 label="Message sound"
-                hint="Play a subtle chime when new messages arrive"
+                hint={android ? 'Play a sound when Sandesh is open' : 'Play a subtle chime when new messages arrive'}
               />
-              <Switch
+              {android && <PanelLink label="Sound and vibration" hint="Manage message alerts in Android settings"
+                icon={SlidersHorizontal} onClick={openAlertSettings} />}
+              {android && <small className="tool-note">Notifications hide names and message text. Alerts may be delayed when Android pauses Sandesh.</small>}
+              {!android && <Switch
                 on={s.desktop}
                 set={desktop}
                 label="Desktop notifications"
                 hint="Receive banner alerts when the browser is minimized"
-              />
+              />}
             </>
           )}
 
@@ -353,20 +372,30 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
 
                 </div>
               </div>
-              <small className="tool-note">Verified Gmail · Keep your recovery key safe for new browsers and password resets.</small>
+              <small className="tool-note">Verified Gmail · Keep your recovery key safe for new devices and password resets.</small>
+            </>
+          )}
+          {(tab === 'privacy' || allAccount) && (
+            <>
               <Switch on={!!me.hideActivity} label="Hide my activity"
-                hint="Hide online status, last seen and typing across all your browsers"
+                hint="Hide online status, last seen, typing and read receipts across your devices"
                 set={async hidden => {
                   try {
                     await api.patch('/me/activity', { hidden });
                     setMe(m => m && ({ ...m, hideActivity: hidden }));
                   } catch (e) { notify(errMsg(e)); }
                 }} />
+              {android && !me.hideActivity && <Switch on={s.typing} set={typing => set({ typing })}
+                label="Typing indicator" hint="Let others see when you’re writing a message" />}
               <Switch on={!!s.autoLock} set={autoLock => set({ autoLock })} label="Auto-lock after 5 minutes"
-                hint="After 5 minutes without activity, lock chats in all tabs of this browser. Unsent drafts will be cleared." />
-              {onLock && <button className="cta slim" onClick={onLock}>Lock this browser now</button>}
-              {historyStorage && <HistoryStorage {...historyStorage} />}
-              <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />
+                hint="Lock chats on this device after 5 minutes without activity. Unsent drafts will be cleared." />
+              {onLock && <button className="cta slim" onClick={onLock}>Lock {android ? 'Sandesh' : 'this browser'} now</button>}
+            </>
+          )}
+          {(tab === 'backup' || allAccount) && historyStorage && <HistoryStorage {...historyStorage} />}
+          {(tab === 'devices' || allAccount) && <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />}
+          {tab === 'account' && (
+            <>
               <form className="stack" autoComplete="off" onSubmit={async event => {
                 event.preventDefault();
                 const form = event.currentTarget;
@@ -377,14 +406,14 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                   const { data } = await api.get('/me/encryption');
                   await changeDevicePassword(me, data, fields.get('current'), fields.get('replacement'));
                   form.reset();
-                  notify('Device password updated for this browser.');
-                } catch (e) { notify(e.isAxiosError ? errMsg(e) : 'Check your current device password and browser storage.'); }
+                  notify('Device password updated for this device.');
+                } catch (e) { notify(e.isAxiosError ? errMsg(e) : 'Check your current password and available storage.'); }
                 finally { setBusy(false); }
               }}>
                 <label className="lbl">Current device password
                   <input className="inp" name="current" type="password" autoComplete="off" required />
                 </label>
-                <label className="lbl">New password for this browser
+                <label className="lbl">New password for this device
                   <input className="inp" name="replacement" type="password" autoComplete="off"
                     minLength={12} maxLength={256} placeholder="At least 12 characters" required />
                 </label>

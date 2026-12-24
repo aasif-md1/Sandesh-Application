@@ -1,0 +1,94 @@
+/* The Android WebView is already inset below the status bar and above navigation. */
+html[data-platform=android] .panel-close { display:none; }
+html[data-platform=android] .user-panel .panel-title {
+  min-height:60px; padding:8px 12px; border-bottom:0; gap:8px;
+}
+html[data-platform=android] .user-panel .panel-title h2 { font-size:23px; }
+html[data-platform=android] .user-panel .panel-body {
+  padding:10px 16px 30px; gap:14px;
+}
+html[data-platform=android] .user-panel .panel-body:has(.settings-home,.chat-preferences) {
+  background:color-mix(in srgb,var(--panel2) 85%,var(--panel));
+  padding-top:14px;
+}
+html[data-platform=android] .panel-body > section.stack:first-child { border-top:0; padding-top:2px; }
+html[data-platform=android] .user-panel .tool-note {
+  color:var(--mu); background:var(--panel2); padding:13px 15px; border-radius:14px; font-size:13px;
+}
+.user-panel label.srow { cursor:pointer; }
+.user-panel label.srow > span { display:block; min-width:0; }
+.user-panel label.srow small { display:block; }
+html[data-platform=android] .user-panel .srow { min-height:72px; padding:12px 0; }
+html[data-platform=android] .user-panel .srow small { margin-top:3px; line-height:1.4; }
+html[data-platform=android] .user-panel .srow + .srow { margin-top:-14px; }
+html[data-platform=android] .user-panel .stack .srow + .srow,
+html[data-platform=android] .settings-group .srow + .srow { margin:0; }
+.settings-home,.chat-preferences { display:flex; flex-direction:column; gap:16px; }
+.settings-home > p { text-align:center; color:var(--mu); font-size:14px; margin-top:28px; }
+.settings-search,.phone-identity,.settings-group > div {
+  background:var(--panel); border-radius:18px; box-shadow:0 1px 3px #002b3410;
+}
+.settings-search {
+  display:flex; align-items:center; color:var(--mu); padding:0 12px; gap:10px; height:46px; border-radius:14px;
+}
+.settings-search:focus-within { box-shadow:0 0 0 1.5px var(--ink); }
+.settings-search input { flex:1; min-width:0; background:none; border:0; color:var(--tx); font-size:16px; outline:none; }
+.settings-search input::placeholder { color:var(--mu); }
+.settings-search button { display:grid; place-items:center; width:42px; height:42px; margin-right:-9px; }
+.phone-identity { display:flex; align-items:center; padding:14px; gap:6px; }
+.phone-identity button { display:flex; align-items:center; gap:12px; color:var(--tx); min-width:0; text-align:left; }
+.phone-identity button:first-child { flex:1; }
+.phone-identity button > span:nth-child(2) { min-width:0; }
+.phone-identity b,.phone-identity small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.phone-identity b { font-size:18px; letter-spacing:-.4px; }
+.phone-identity small { color:var(--mu); font-size:13px; margin-top:2px; }
+.phone-identity .my-code {
+  gap:5px; font-weight:650; color:var(--ink); background:var(--tint); padding:0 9px; min-height:40px;
+  border-radius:13px; font-size:12px; font-variant-numeric:tabular-nums;
+}
+.settings-group h3 {
+  color:var(--ink); margin:0 0 7px 4px; font:700 13px/1.4 'DM Sans Variable',sans-serif;
+}
+.settings-group > div { overflow:hidden; padding:0 14px; }
+.settings-group .panel-link {
+  display:flex; width:calc(100% + 28px); min-height:66px; padding:11px 14px; gap:12px; margin:0 -14px;
+  border-radius:0; align-items:center;
+}
+.settings-group .panel-link:active { background:var(--tint); }
+.settings-group .panel-link > svg:first-child {
+  box-sizing:content-box; padding:9px; border-radius:13px; background:var(--tint); color:var(--ink);
+}
+.settings-group .panel-link b,.chat-size b { font-size:15px; font-weight:650; }
+.settings-group .panel-link small { margin-top:2px; line-height:1.35; }
+.settings-group .panel-link + .panel-link,.chat-size { border-top:1px solid var(--line); }
+.settings-group .panel-swatch { width:35px; height:35px; }
+.chat-size { padding:12px 0 14px; }
+.chat-size .seg { margin-top:9px; }
+.detail-panel .chat-preferences .wall-preview { min-height:124px; padding:16px; justify-content:center; }
+.chat-preferences .wall-preview .bub { font-size:var(--fs); }
+@media (max-height:890px) {
+  html[data-platform=android] .user-panel .panel-body:has(.settings-home) { padding-top:10px; }
+  .settings-home { gap:10px; }
+  .settings-home .settings-search { height:44px; }
+  .settings-home .phone-identity { padding-block:10px; }
+  .settings-home .settings-group h3 { margin-bottom:5px; }
+  .settings-home .panel-link { min-height:60px; padding-block:8px; }
+}
+html[data-platform=android] .mwrap .bub { touch-action:pan-y pinch-zoom; }
+.mwrap .bub.swiping { position:relative; transform:translateX(var(--pull)); }
+.mwrap .bub.swiping::before {
+  position:absolute; content:"↩"; left:-39px; top:calc(50% - 16px); width:32px; height:32px;
+  display:grid; place-items:center; background:var(--panel); color:var(--mu); border-radius:50%; font-size:20px;
+}
+.mwrap .bub.reply-ready::before { background:var(--ink); color:var(--panel); }
+@media (max-width:355px) {
+  .phone-identity { padding:11px; }
+  .phone-identity button { gap:8px; }
+  .settings-group .panel-link { gap:9px; }
+  .settings-group .panel-link small { font-size:12px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  html[data-platform=android] .user-panel .panel-body { animation:show-settings .18s ease-out; }
+  @keyframes show-settings { from { opacity:.35; transform:translateY(5px); } }
+  html[data-platform=android] .mwrap .bub:not(.swiping) { transition:transform .15s ease-out; }
+}

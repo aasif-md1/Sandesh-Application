@@ -1,6 +1,7 @@
+import { syncPhoneAlerts } from './mobile.js';
 import { Component, useEffect, useState, lazy, Suspense, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, identify, socket, errMsg } from './api.js';
+import { api, identify, socket, errMsg, startupRead } from './api.js';
 import { useSettings } from './settings.js';
 import Auth, { AuthShell } from './Auth.jsx';
 import { clearTab, lastActivity, touchTab, idleLimit, listenForLock, resumeGuard } from './tabSession.js';
@@ -10,6 +11,7 @@ import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/bricolage-grotesque';
 import './styles.css';
 import './messaging.css';
+import './mobile.css';
 import Launch from './Launch.jsx';
 
 const Encryption = lazy(() => import('./Encryption.jsx'));
@@ -31,6 +33,7 @@ function App() {
     setIdentity(identity);
   };
   const enter = (user, password, restoring = false) => {
+    if (!restoring || !user) syncPhoneAlerts(null);
     if (!restoring) clearTab(true);
     session.current = resumeGuard();
     if (user) setForgot(false);
@@ -99,7 +102,7 @@ function App() {
     setError('');
     session.current = resumeGuard();
     try {
-      const { data } = await api.get('/me');
+      const { data } = await startupRead('/me');
       if (session.current) enter(data, undefined, true);
     }
     catch (e) {

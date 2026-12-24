@@ -316,12 +316,12 @@ api.get('/rooms/:id/messages', wrap(async (req, res) => {
     if (beforeId) filter.$or = [{ createdAt: { $lt: date } }, { createdAt: date.toISOString(), _id: { $lt: beforeId } }];
     else filter.createdAt = { $lt: date };
   }
-  const page = Message.find(filter).sort({ createdAt: -1, _id: -1 }).limit(40);
+  const page = Message.find(filter).select('+waitingFor +unseenBy').sort({ createdAt: -1, _id: -1 }).limit(40);
   const rows = await withRefs(page, room).lean();
   const output = [];
   let bytes = 0;
   for (const row of rows) {
-    const item = presentMessage(await deliverArchive(row, req.uid));
+    const item = presentMessage(await deliverArchive(row, req.uid), req.uid);
     bytes += Buffer.byteLength(JSON.stringify(item));
     if (output.length && bytes > 3900000) break;
     output.push(item);

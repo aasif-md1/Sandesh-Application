@@ -2,14 +2,14 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { Types } from 'mongoose';
 import { Message, Room, User, localMode, withRefs } from './models.js';
 import { curveId } from './encryption.js';
-import { validId, presentMessage } from './media.js';
+import { validId, presentMessage, receiptStage } from './media.js';
 
 // Remove a recipient only on durable receipt or explicit withdrawal from
 // the device/room. Mongo rechecks the predicate under the document lock.
-export async function settle(targets, { ids, room } = {}) {
+export async function settle(targets, { ids, room, savedBy } = {}) {
   if (!targets.length || ids?.length === 0) return;
   if (localMode) {
-    return Message.settle(targets, ids ? { $or: ids.map(_id => ({ _id })) } : room ? { room } : {});
+    return Message.settle(targets, ids ? { $or: ids.map(_id => ({ _id })) } : room ? { room } : {}, savedBy);
   }
   const filter = { pending: { $in: targets }, deleted: { $ne: true } };
   if (ids) filter._id = { $in: ids.map(id => new Types.ObjectId(id)) };
@@ -17,7 +17,12 @@ export async function settle(targets, { ids, room } = {}) {
   // One atomic update also handles racing final receipts and repeated ACKs.
   const complete = { $eq: [{ $size: '$pending' }, 0] };
   await Message.collection.updateMany(filter, [
-    { $set: { pending: { $setDifference: ['$pending', targets] } } },
+    { $set: {
+      pending: { $setDifference: ['$pending', targets] },
+      ...(savedBy && { waitingFor: { $cond: [
+        { $isArray: '$waitingFor' }, { $setDifference: ['$waitingFor', [savedBy]] }, '$$REMOVE'
+      ] } })
+    } },
     { $set: {
       delivered: complete,
       pending: { $cond: [complete, '$$REMOVE', '$pending'] },
@@ -25,6 +30,34 @@ export async function settle(targets, { ids, room } = {}) {
       ratchet: { $cond: [complete, { v: 2, proof: '$ratchet.proof' }, '$ratchet'] }
     } }
   ]);
+}
+
+const matchingIds = ids => ({ $or: ids.map(_id => ({ _id })) });
+
+// Notify only the original author's devices. Never broadcast recipient IDs,
+// device identifiers or individual group read activity.
+async function notifyAuthors(io, candidates, onlyRead = false) {
+  if (!candidates.length) return;
+  const rows = await Message.find({
+    ...matchingIds(candidates.map(r => String(r._id))), deleted: { $ne: true },
+    waitingFor: { $size: 0 }, ...(onlyRead && { unseenBy: { $size: 0 } })
+  }).select('sender room waitingFor unseenBy').lean();
+  const batches = new Map();
+  for (const row of rows) {
+    const author = String(row.sender?._id || row.sender);
+    if (!batches.has(author)) batches.set(author, []);
+    batches.get(author).push({ roomId: String(row.room), messageId: String(row._id), receipt: receiptStage(row) });
+  }
+  for (const [author, batch] of batches) io.to('user:' + author).emit('message:receipts', batch);
+}
+
+export async function confirmViews(io, uid, room, ids) {
+  const filter = { ...matchingIds(ids), room, unseenBy: uid, deleted: { $ne: true } };
+  const candidates = await Message.find(filter).select('_id').lean();
+  if (!candidates.length) return;
+  if (localMode) await Message.confirmViews(filter, uid);
+  else await Message.updateMany(filter, { $pull: { unseenBy: uid } }, { timestamps: false });
+  await notifyAuthors(io, candidates, true);
 }
 
 export async function delivery(req, res) {
@@ -41,7 +74,11 @@ export async function delivery(req, res) {
     return res.status(403).json({ message: 'Check your linked browser.' });
   }
   const target = req.uid + ':' + curve;
-  if (saved.length) await settle([target], { ids: saved });
+  if (saved.length) {
+    const candidates = await Message.find({ ...matchingIds(saved), pending: target, waitingFor: req.uid }).select('_id').lean();
+    await settle([target], { ids: saved, savedBy: req.uid });
+    await notifyAuthors(req.app.get('io'), candidates);
+  }
   if (!pull) return res.json({ ok: true });
 
   // Catch up offline browsers oldest first, even for unopened conversations.
