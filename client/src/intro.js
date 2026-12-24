@@ -1,6 +1,6 @@
 // All distances on the bird are in the original sandesh.svg coordinates.
 // Draw vectors at display resolution, including the full-screen close-ups.
-export const duration = 2520;
+export const duration = 2620;
 export const titleFont = '740 64px "Bricolage Grotesque Variable", sans-serif';
 
 const mix = (a, b, t) => a + (b - a) * t;
@@ -16,10 +16,9 @@ function gradient(ctx, x, y, u, v, stops) {
 }
 
 const text = 'Sandesh';
-const mid = Math.floor(text.length / 2);
 
 function wordmark(ctx, x, y, size, time, dark) {
-  if (time < 570 || time >= 1980) return;
+  if (time < 455 || time >= 2296) return;
   ctx.save();
   ctx.font = titleFont;
   ctx.fillStyle = dark ? '#edfffa' : '#0a3636';
@@ -30,16 +29,22 @@ function wordmark(ctx, x, y, size, time, dark) {
   ctx.scale(size / 64, size / 64);
   let left = -width / 2;
   widths.forEach((advance, i) => {
-    // Open from the centre. Keep the natural letterforms through the turn.
-    const distance = Math.abs(i - mid);
-    const phase = time - distance * 48;
-    const rise = 1 - ease(phase, 570, 1030);
-    const leave = ease(time + distance * 23, 1760, 1980);
+    // Turn the letters into the light, left to right, on one shared baseline.
+    const phase = time - i * 49;
+    const turn = 1 - ease(phase, 455, 970);
+    const release = ease(time - i * 16, 1860, 2200);
+    const spread = 1 - ease(time, 480, 1140);
     ctx.save();
-    ctx.globalAlpha = ease(phase, 590, 920) * (1 - leave);
-    ctx.translate(left + advance / 2 + (i - mid) * (4 * rise + 2 * leave), 22 * rise + 8 * leave);
-    ctx.rotate((i - mid) * .05 * rise);
-    ctx.fillText(text[i], -advance / 2, 0);
+    ctx.globalAlpha = (1 - turn) * (1 - release);
+    ctx.translate(left + advance / 2 + (i - 3) * 7 * spread, -22 + 28 * turn + release * 9);
+    if (turn > 0) {
+      ctx.fillStyle = gradient(ctx, 0, -78 + turn * 80, 0, -33 + turn * 80, [
+        [0, dark ? '#59eaca' : '#009287'],
+        [.82, dark ? '#edfffa' : '#0a3636'],
+        [1, dark ? '#edfffa' : '#0a3636']
+      ]);
+    }
+    ctx.fillText(text[i], -advance / 2, 22);
     ctx.restore();
     left += advance + space;
   });
@@ -52,36 +57,60 @@ export function createIntro(svg) {
   );
   if (!wing) throw new Error('Missing Sandesh logo paths');
 
-  return function frame(ctx, w, h, time, dark) {
+  // A shallow, bevelled side on each of the three pieces. Project the
+  // original paths at successive depths while the face turns towards us.
+  const silhouette = new Path2D();
+  for (const piece of [head, beak, fold, tail, wing]) silhouette.addPath(piece);
+
+  return function frame(ctx, w, h, time, dark, target) {
     const title = Math.min(w * .139, h * .13, 66);
     const mark = title * 2.17;
-    const settle = ease(time, -50, 900);
-    const seat = ease(time, 420, 1050);
-    const depart = ease(time, 1760, duration);
-    // A slight change in scale carries the motion through the reading pause.
-    const drift = 1 + .038 * ease(time, 950, 1860);
-    const pull = 1 - settle;
-    const zoom = Math.pow(Math.max(w / 390, h / 196) * 976 / mark, depart);
-    const scale = mark / 976 * drift * zoom * Math.pow(Math.max(w / 500, h / 520) * 976 / mark, pull);
-    const centerY = h / 2 - title * .68 * seat * (1 - depart);
-    const focusX = 627 + 87 * pull - 32 * depart;
-    const focusY = 641 + 18 * pull + 45 * depart;
+    const pull = 1 - ease(time, -45, 870);
+    const seat = ease(time, 300, 930);
+    const zoom = 1 + .13 * ease(time, 1660, 2230);
+    const land = ease(time, 2060, duration);
+    const fade = ease(time, 2120, 2570);
+    const size = mark * zoom * Math.pow(2.98, pull);
+    const y = h / 2 - title * .68 * seat * zoom;
+    const x = w / 2 + mark * .17 * Math.sin(Math.PI * pull);
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    ctx.globalAlpha = 1 - fade;
     ctx.fillStyle = dark ? '#0b191d' : '#fafbf8';
     ctx.fillRect(0, 0, w, h);
-    wordmark(ctx, w / 2, centerY + (mark / 2 + title * .99) * drift, title * drift, time, dark);
+    ctx.restore();
+    wordmark(ctx, w / 2, y + (mark / 2 + title * .99) * zoom, title * zoom, time, dark);
 
     ctx.save();
-    ctx.translate(w / 2, centerY);
+    ctx.globalAlpha = target ? 1 : 1 - fade;
+    ctx.translate(mix(x, target?.x ?? x, land), mix(y, target?.y ?? y, land));
+    const scale = mix(size, target?.size ?? size * 1.64, land) / 976;
     ctx.scale(scale, scale);
-    ctx.rotate(-.38 * pull + .14 * depart);
-    ctx.translate(-focusX, -focusY);
-
+    const yaw = 1.08 * pull;
+    ctx.rotate(-.23 * pull);
+    ctx.transform(Math.cos(yaw), .11 * Math.sin(yaw), 0, 1, 0, 0);
+    ctx.translate(-627, -641);
+    if (pull > .008) {
+      const side = 55 * Math.tan(yaw);
+      ctx.save();
+      ctx.fillStyle = gradient(ctx, 590, 200, 660, 1084, [
+        [0, '#20bcad'], [.22, '#004e59'], [.49, '#008475'], [.69, '#6ceac3'], [1, '#006661']
+      ]);
+      ctx.translate(-side, 0);
+      const slices = Math.ceil(side * scale * Math.cos(yaw));
+      for (let i = 0; i < slices; i++) {
+        ctx.fill(silhouette);
+        ctx.translate(side / slices, 0);
+      }
+      ctx.restore();
+    }
     // Keep the travelling reflection inside the silhouette. Its falloff
     // follows the bend in the wing, then fades as the camera settles.
-    const light = ease(time, 150, 1390);
+    const light = ease(time, 30, 1010);
     const sweep = mix(-100, 1410, light);
     const sheen = gradient(ctx, sweep - 250, 440, sweep + 170, 630,
-      [[0, '#f4fffe00'], [.4, '#f4fffe14'], [.62, '#f4fffe4a'], [.72, '#f4fffe24'], [1, '#f4fffe00']]);
+      [[0, '#f4fffe00'], [.4, '#f4fffe14'], [.62, '#f4fffe94'], [.72, '#f4fffe24'], [1, '#f4fffe00']]);
     const rim = gradient(ctx, 300, 320, 830, 1010,
       [[0, '#ffffff80'], [.45, '#edfffc38'], [.7, '#ffffff00'], [1, '#00323755']]);
     function paint(path, fill, sculpt = false) {
@@ -91,7 +120,7 @@ export function createIntro(svg) {
         ctx.save();
         ctx.clip(path);
         ctx.strokeStyle = rim;
-        ctx.lineWidth = 6;
+        ctx.lineWidth = 6 + 9 * pull;
         ctx.stroke(path);
         ctx.globalAlpha = .1;
         ctx.lineWidth = 22;
@@ -117,13 +146,10 @@ export function createIntro(svg) {
     enamel.addColorStop(1, dark ? '#0da499' : '#00837e');
     paint(wing, enamel, true);
 
-    // Bring the app through the curved edge first, then clear the whole wing.
-    if (depart > .18) {
-      const edge = mix(1130, -70, ease(depart, .18, .74));
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = gradient(ctx, edge - 130, 560, edge + 130, 804,
-        [[0, '#0000'], [.5, '#0008'], [1, '#000']]);
-      ctx.fill(wing);
+    if (target?.image?.naturalWidth && land > .75) {
+      // Match the real header artwork, including its own light/dark colour scheme.
+      ctx.globalAlpha = ease(land, .75, 1);
+      ctx.drawImage(target.image, 139, 153, 976, 976);
     }
     ctx.restore();
   };

@@ -1,5 +1,7 @@
 #session { display: contents; }
 
+.launch-anchor { visibility: hidden; }
+
 .launch {
   position: fixed;
   inset: 0;
