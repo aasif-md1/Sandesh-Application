@@ -16,10 +16,14 @@ export async function preparePhoto(file, avatar = false) {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    for (const quality of [0.9, 0.75, 0.55]) {
-      const result = canvas.toDataURL('image/jpeg', quality);
-      if (result.startsWith('data:image/jpeg;base64,') && result.length <= (avatar ? 650000 : 2700000)) return result;
-    }
-    throw new Error('Choose a smaller photo.');
+    return encodePhoto(canvas, avatar);
   } finally { image.close(); }
+}
+
+export function encodePhoto(canvas, avatar = false) {
+  for (const quality of [0.9, 0.75, 0.55, 0.4]) {
+    const result = canvas.toDataURL('image/jpeg', quality);
+    if (result.startsWith('data:image/jpeg;base64,') && result.length <= (avatar ? 650000 : 2700000)) return result;
+  }
+  throw new Error('Choose a smaller photo.');
 }

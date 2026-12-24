@@ -11,7 +11,7 @@ import { pin } from './vault.js';
 import { SafetyNumbers } from './Encryption.jsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, Mic, ArrowDown, Sun, Moon,
+  Archive, Camera, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, Mic, ArrowDown, Sun, Moon,
   MessagesSquare,
   Settings as SettingsIcon,
   SquarePen,
@@ -36,6 +36,7 @@ import {
 import { format, isToday, isYesterday, isSameDay, formatDistanceToNowStrict } from 'date-fns';
 import { api, socket, errMsg } from './api.js';
 import { Avatar, Logo, beep, hashColor, ImageLightbox, copyText } from './ui.jsx';
+import { CameraView, PhotoStudio } from './PhotoStudio.jsx';
 import { VoicePlayer, VoiceRecorder } from './Voice.jsx';
 import { ChatOptions, MessageOptions, ForwardPicker, Library, RichText } from './ChatTools.jsx';
 import { firstUnread, preview, selectChats, updateFlags, toggleStar } from './inbox.js';
@@ -46,6 +47,7 @@ import NewChat, { MessageYourself } from './NewChat.jsx';
 
 import { messageGesture } from './messageGesture.js';
 import { newerReceipt, receiptLabel, useViewReceipts } from './receipts.js';
+import { monitorConnection } from './live.js';
 import { Receipt } from './Receipt.jsx';
 
 function PhoneTabs({ me, archived, unread, switchList, openPanel, panel }) {
@@ -163,7 +165,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [lightbox, setLightbox] = useState(null);
 
   const ref = useRef({});
-  ref.current = { active, rooms, settings, prefs, modal, options, lightbox, forward };
+  ref.current = { active, msgs, rooms, settings, prefs, modal, options, lightbox, forward };
 
   const notify = (m) => {
     setToast(m);
@@ -346,26 +348,29 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   }, []);
 
   const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
-  const sendDraft = async id => {
+  const sendDraft = async (id, media, first = true) => {
+    if (media && ref.current.active !== id) return false;
     if (!socket.connected) return notify('Waiting for a connection. Your draft is kept while this screen is open.');
     if (pending.current.has(id)) return;
-    const draft = drafts[id];
+    const original = drafts[id];
+    const draft = media || original;
     const text = draft?.text?.trim() || '';
     if (!text && !draft?.image && !draft?.voice) return;
     pending.current.add(id);
     setSending(v => ({ ...v, [id]: true }));
     try {
       const room = ref.current.rooms.find(r => r._id === id);
-      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: reply?._id });
-      if (!socket.connected || socket.auth?.uid !== identity.uid) return notify('Connection changed. Your draft was kept.');
+      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: first ? reply?._id : null });
+      if (!socket.connected || socket.auth?.uid !== identity.uid || (media && ref.current.active !== id)) return notify('Connection changed. Your draft was kept.');
       const response = await socket.timeout(20000).emitWithAck('message:send', packet);
       if (!response?.ok) {
         loadRooms();
         return notify(response?.error || 'Message could not be sent.');
       }
       drive.schedule();
-      setDrafts(all => all[id] === draft ? { ...all, [id]: {} } : all);
-      if (ref.current.active === id) setReply(null);
+      setDrafts(all => all[id] === original ? { ...all, [id]: {} } : all);
+      if (ref.current.active === id && first) setReply(null);
+      return true;
     } catch (e) {
       notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
     } finally {
@@ -436,19 +441,22 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       }
     };
     document.addEventListener('visibilitychange', visible);
-    let connectedBefore = false;
+    let stopMonitor, connectedBefore = false, refreshFailures = 0, presenceVersion = 0;
     const on = {
       connect: async () => {
         if (connectedBefore) {
           try { await transport.start(); }
           catch {
             socket.disconnect();
-            setDeviceError('Could not refresh device keys. Check your linked devices and retry.');
+            if (alive && ++refreshFailures < 4) {
+              reconnect = setTimeout(() => { if (alive && navigator.onLine !== false) socket.connect(); }, 2500);
+            } else if (alive) setDeviceError('Could not refresh device keys. Check your linked devices and retry.');
             return;
           }
         }
+        refreshFailures = 0;
         connectedBefore = true;
-        if (!alive) return;
+        if (!running()) return;
         setConn(true);
         schedule();
         await loadRooms();
@@ -460,7 +468,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         setConn(false);
         if (!socket.active) reconnect = setTimeout(() => { if (alive && socket.auth?.uid === me._id) socket.connect(); }, 3000);
       },
-      disconnect: () => { setConn(false); setOnline(new Set()); },
+      disconnect: () => { setConn(false); setOnline(new Set()); setTyping({}); },
       'rooms:refresh': loadRooms,
       'activity:changed': hidden => setMe(m => m && ({ ...m, hideActivity: hidden })),
       'device:refill': curve => {
@@ -473,9 +481,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         setDrafts(all => ({ ...all, [id]: undefined }));
         setActive(current => current === id ? null : current);
       },
-      'presence:room': ids => setOnline(old => new Set([...old, ...ids])),
-      'presence:list': l => { setOnline(new Set(l)); schedule(); },
+      'presence:room': ids => { presenceVersion++; setOnline(old => new Set([...old, ...ids])); },
+      'presence:list': l => { presenceVersion++; setOnline(new Set(l)); schedule(); },
       presence: ({ uid, online: o, lastSeen }) => {
+        presenceVersion++;
         setOnline((s) => {
           const n = new Set(s);
           o ? n.add(uid) : n.delete(uid);
@@ -556,6 +565,24 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         channel.current?.postMessage('history');
       });
       setStarted(true);
+      stopMonitor = monitorConnection({
+        socket, uid: identity.uid, offline: on.disconnect,
+        snapshot() {
+          const { active: roomId, msgs } = ref.current;
+          const ids = (msgs[roomId] || []).filter(m => m.sender?._id === me._id && !m.deleted &&
+            (m.receipt === 'sent' || m.receipt === 'delivered')).slice(-64).map(m => m._id);
+          return { roomId, ids, curve: transport.device, presenceVersion };
+        },
+        apply({ online, receipts, pending }, version) {
+          if (version === presenceVersion) setOnline(old => old.size === online.length && online.every(id => old.has(id)) ? old : new Set(online));
+          const changed = receipts.filter(r => {
+            const current = ref.current.msgs[r.roomId]?.find(m => m._id === r.messageId)?.receipt;
+            return current && newerReceipt(current, r.receipt) !== current;
+          });
+          if (changed.length) on['message:receipts'](changed);
+          if (pending && !busy && !failures) schedule();
+        },
+      });
       socket.connect();
     }).catch(e => {
       if (alive) setDeviceError(e.isAxiosError ? errMsg(e) : e.message.startsWith('This browser') ? e.message
@@ -565,6 +592,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       alive = false;
       clearTimeout(retry);
       clearTimeout(reconnect);
+      stopMonitor?.();
       controller.current?.dispose();
       document.removeEventListener('visibilitychange', visible);
       clearTimeout(toastTimer.current);
@@ -578,8 +606,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     setActive(id);
     setReply(null);
     setModal(null);
-    if (!msgs[id]) fetchMsgs(id);
-    else markRead(id);
+    if (msgs[id]) markRead(id);
+    fetchMsgs(id);
   };
 
   const add = (room) => {
@@ -822,7 +850,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             draft={drafts[active] || {}}
             updateDraft={patch => changeDraft(room._id, patch)}
             sending={sending[active]}
-            onSend={() => sendDraft(room._id)}
+            onSend={(media, first) => sendDraft(room._id, media, first)}
             names={names(room)}
             online={online}
             settings={settings}
@@ -950,6 +978,10 @@ function Pane({
   const tm = useRef();
   const ta = useRef();
   const imgInputRef = useRef();
+  const [photos, setPhotos] = useState(null);
+  const [camera, setCamera] = useState(false);
+  const [gallery, setGallery] = useState(false);
+  const recent = useMemo(() => gallery ? (msgs || []).filter(m => !m.deleted && m.image).slice(-9).reverse() : [], [gallery, msgs]);
 
   const [actionId, setActionId] = useState(null);
   const [library, setLibrary] = useState(false);
@@ -983,7 +1015,7 @@ function Pane({
   }, [selected]);
   const closeFind = () => { setFinding(false); setQuery(''); setMatch(0); };
   const [emoji, setEmoji] = useState(false);
-  usePhoneBack(20, recording ? () => setRecording(false) : emoji ? () => setEmoji(false)
+  usePhoneBack(20, gallery ? () => setGallery(false) : recording ? () => setRecording(false) : emoji ? () => setEmoji(false)
     : finding ? closeFind : reply ? () => setReply(null) : null);
 
 
@@ -1040,12 +1072,18 @@ function Pane({
     tm.current = setTimeout(stop, 2000);
   };
 
-  const attach = async file => {
-    if (!file || preparing || sending || recording) return;
+  const attach = async files => {
+    if (!files?.length || preparing || sending || recording) return;
     if (voice) return notify('Remove the voice note before attaching a photo.');
+    if (files.length > 4) return notify('Select up to four photos at once.');
     setPreparing(true);
-    try { setPendingImg(await preparePhoto(file)); }
-    catch (err) { notify(err.message); }
+    setEmoji(false);
+    setGallery(false);
+    try {
+      const images = [];
+      for (const file of files) images.push(await preparePhoto(file));
+      setPhotos(images);
+    } catch (err) { notify(err.message); }
     finally { setPreparing(false); }
   };
 
@@ -1110,7 +1148,7 @@ function Pane({
 
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
-    off: !!(v.self || me.hideActivity || covered || reconnecting || library || action) });
+    off: !!(v.self || me.hideActivity || covered || reconnecting || library || action || photos || camera || gallery) });
   const erase = () => {
     if (!window.confirm('Delete this message for everyone?')) return;
     setActionId(null);
@@ -1121,6 +1159,11 @@ function Pane({
   };
   return (
     <>
+      {photos && <PhotoStudio photos={photos} caption={text} recipient={v.self ? 'Message yourself' : v.title}
+        disabled={waiting || reconnecting} close={() => setPhotos(null)}
+        send={(media, first) => { stick.current = true; return onSend(media, first); }}/>}
+      {camera && <CameraView close={() => setCamera(false)}
+        onPhoto={src => { setCamera(false); setPhotos([src]); }}/>}
       {action && !action.deleted && <MessageOptions message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
         reply={() => { setReply(action); setActionId(null); requestAnimationFrame(() => ta.current?.focus()); }}
@@ -1174,7 +1217,7 @@ function Pane({
         className="msgs wall-surface" style={background}
         ref={box}
         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-        onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files[0]); }}
+        onDrop={e => { e.preventDefault(); attach(Array.from(e.dataTransfer.files)); }}
         onScroll={() => {
           const e = box.current;
           stick.current = e.scrollHeight - e.scrollTop - e.clientHeight < 90;
@@ -1282,6 +1325,17 @@ function Pane({
 
       {/* Composer Footer */}
       <footer className="composer">
+        {gallery && <div className="attach-gallery" role="dialog" aria-label="Share photos">
+          <div>
+            <button onClick={() => imgInputRef.current?.click()}><ImageIcon size={19}/>Choose photos</button>
+            <button onClick={() => {setGallery(false);setCamera(true);}}><Camera size={19}/>Camera</button>
+            <button aria-label="Close gallery" onClick={() => setGallery(false)}><X size={18}/></button>
+          </div>
+          {!!recent.length && <><small>Recent photos in this chat</small><section>
+            {recent.map(m => <button key={m._id} onClick={() => {setGallery(false);setPhotos([m.image]);}}>
+              <img alt="Edit and share photo" src={m.image}/></button>)}
+          </section></>}
+        </div>}
         {away && <button className="latest" aria-label="Jump to latest" onClick={() => {
           closeFind();
           box.current.scrollTop = box.current.scrollHeight;
@@ -1293,12 +1347,12 @@ function Pane({
         {/* Pending Image Preview Banner */}
         {pendingImg && (
           <div className="pending-img-bar">
-            <button className="pending-img-preview" onClick={() => onZoomImage(pendingImg)}>
+            <button className="pending-img-preview" onClick={() => setPhotos([pendingImg])}>
               <img src={pendingImg} alt="Preview" />
             </button>
             <div className="pending-img-info">
               <b>Photo attached</b>
-              <small>Add optional caption below or send directly</small>
+              <small>Tap to edit or add a caption below</small>
             </div>
             <button
               type="button"
@@ -1348,7 +1402,7 @@ function Pane({
           onReady={clip => { updateDraft({ voice: clip }); setRecording(false); }} /> : <div className="cbox">
           <button
             className="ib"
-            onClick={() => setEmoji(!emoji)}
+            onClick={() => { setGallery(false); setEmoji(!emoji); }}
             aria-expanded={emoji}
             aria-label="Emoji"
             title="Add Emoji"
@@ -1360,7 +1414,11 @@ function Pane({
           <button
             className="ib"
             disabled={sending || preparing || !!voice}
-            onClick={() => imgInputRef.current?.click()}
+            onClick={() => {
+              setEmoji(false);
+              if (android) imgInputRef.current?.click();
+              else setGallery(!gallery);
+            }}
             aria-label="Attach Photo"
             title="Send Photo"
           >
@@ -1369,7 +1427,8 @@ function Pane({
           <input
             type="file"
             ref={imgInputRef}
-            onChange={e => { attach(e.target.files[0]); e.target.value = ''; }}
+            multiple
+            onChange={e => { attach(Array.from(e.target.files)); e.target.value = ''; }}
             accept={acceptedTypes}
             style={{ display: 'none' }}
           />
@@ -1386,18 +1445,21 @@ function Pane({
             onKeyDown={key}
             onPaste={e => {
               const file = e.clipboardData.files[0];
-              if (file?.type.startsWith('image/')) { e.preventDefault(); attach(file); }
+              if (file?.type.startsWith('image/')) { e.preventDefault(); attach([file]); }
             }}
             placeholder={pendingImg ? 'Add a caption…' : 'Write a message'}
           />
 
           {text.length >= 1800 && <small className="remaining">{2000 - text.length}</small>}
+          {!text.trim() && !pendingImg && !voice && !preparing && <button type="button" className="ib"
+            aria-label="Open camera" title="Camera" disabled={sending}
+            onClick={() => {setEmoji(false);setGallery(false);setCamera(true);}}><Camera size={21} strokeWidth={1.65}/></button>}
           {!text.trim() && !pendingImg && !voice && !preparing
             ? <button className="send" aria-label="Record voice note" title="Record voice note" disabled={waiting || sending}
-              onClick={() => { setEmoji(false); setRecording(true); }}><Mic size={20} /></button>
+              onClick={() => { setGallery(false); setEmoji(false); setRecording(true); }}><Mic size={20} /></button>
             : <button
             className="send"
-            onClick={send}
+            onClick={() => { setGallery(false); send(); }}
             disabled={waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)}
             aria-label="Send"
           >

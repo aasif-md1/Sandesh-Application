@@ -19,6 +19,8 @@ export async function startupRead(path, signal) {
 }
 export const socket = io('/', {
   autoConnect: false,
+  reconnectionDelay: 500,
+  reconnectionDelayMax: 4000,
   ...(import.meta.env?.VITE_HOSTED === '1' && { path: '/api/live', addTrailingSlash: false, transports: ['websocket'] })
 });
 export const errMsg = e => e.response?.data?.message || 'Cannot reach Sandesh. Check your connection and try again.';

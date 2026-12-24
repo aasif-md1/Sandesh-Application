@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { act, createElement } from 'react';
 import { newerReceipt, useViewReceipts } from '../src/receipts.js';
+import { monitorConnection } from '../src/live.js';
+import { cropBox, aspectBox } from '../src/photoEdits.js';
 import { messageGesture } from '../src/messageGesture.js';
 
 test('out-of-order notifications never downgrade a receipt', () => {
@@ -150,4 +152,55 @@ test('envelope opens only for a new read confirmation', async t => {
   await show('saved', 'personal');
   assert.equal(document.querySelector('svg').getAttribute('aria-label'), 'Saved to your chat');
   assert.ok(!opening());
+});
+
+test('crop stays inside the source image and matches the requested output ratio', () => {
+  const square = aspectBox(1200, 600, 1);
+  assert.deepEqual(square, {x:.25, y:0, w:.5, h:1});
+  assert.deepEqual(cropBox(square,'move',1,-1), {x:.5,y:0,w:.5,h:1});
+  for (const handle of ['tl','tr','br','bl']) {
+    const box = cropBox(square,handle,-3,3);
+    assert.ok(box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0);
+    assert.ok(box.x + box.w <= 1 && box.y + box.h <= 1);
+  }
+});
+
+test('offline clears presence, reconnect repairs missed delivery and ignores a stale response', async t => {
+  const { window } = new JSDOM('', { pretendToBeVisual:true });
+  Object.assign(globalThis, {window,document:window.document});
+  let finish, clears = 0;
+  const results = [];
+  const events = {};
+  const socket = {
+    auth:{uid:'alice'}, connected:true,
+    on:(event,fn) => { events[event] = fn; },
+    off:event => { delete events[event]; },
+    connect() { this.connected = true; events.connect(); },
+    disconnect() { this.connected = false; events.disconnect(); },
+    timeout:() => ({emitWithAck:(event,data) => {
+      assert.equal(event,'live:sync');
+      assert.deepEqual(data.ids,['msg']);
+      return new Promise(resolve => { finish = resolve; });
+    }}),
+  };
+  const dispose = monitorConnection({ socket, uid:'alice', snapshot:()=>({ids:['msg']}),
+    apply:result=>results.push(result), offline:()=>clears++ });
+  t.after(() => { dispose();window.close(); });
+  window.dispatchEvent(new window.Event('pageshow'));
+  await delay(200);
+  const old = finish;
+  window.dispatchEvent(new window.Event('offline'));
+  assert.equal(clears,1);
+  assert.equal(socket.connected,false);
+  window.dispatchEvent(new window.Event('online'));
+  assert.equal(socket.connected,true);
+  window.dispatchEvent(new window.Event('pageshow'));
+  await delay(200);
+  old({online:[],receipts:[]});
+  finish({online:['bob'],receipts:[{messageId:'msg',receipt:'delivered'}]});
+  await delay(0);
+  assert.equal(results.length,1);
+  assert.equal(results[0].receipts[0].receipt,'delivered');
+  dispose();
+  assert.deepEqual(events,{});
 });

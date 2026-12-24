@@ -2,8 +2,8 @@ import { clustered, state } from './cloud.js';
 import { createHistoryRelay } from './sync.js';
 import { Room, Message, User } from './models.js';
 import { readSession } from './auth.js';
-import { validateEnvelope } from './encryption.js';
-import { validId } from './media.js';
+import { curveId, validateEnvelope } from './encryption.js';
+import { receiptStage, validId } from './media.js';
 import { confirmViews } from './delivery.js';
 
 const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
@@ -50,7 +50,15 @@ export function attachSockets(io) {
     s.join(userKey);
     s.join('session:' + s.session.id);
     const presenceId = 'online:' + s.id;
-    let heartbeat;
+    // Expire orphaned worker records. Refresh only after a real client pong.
+    const expires = () => new Date(Date.now() + 17000);
+    let lastPong = 0;
+    function heartbeat(packet) {
+      if (packet.type !== 'pong' || Date.now() - lastPong < 7000 || !s.connected) return;
+      lastPong = Date.now();
+      state().updateOne({ _id: presenceId }, { $set: { expiresAt: expires() } })
+        .catch(() => console.warn('Presence refresh failed'));
+    }
     async function offline(rooms) {
       if (clustered) {
         await state().deleteOne({ _id: presenceId });
@@ -62,7 +70,7 @@ export function attachSockets(io) {
     }
     s.on('disconnecting', () => {
       clearTimeout(ttl);
-      clearInterval(heartbeat);
+      s.conn.off('packet', heartbeat);
       if (!clustered && io.sockets.adapter.rooms.get(userKey)?.size !== 1) return;
       offline(roomNames(s)).catch(() => console.warn('Presence cleanup failed'));
     });
@@ -71,13 +79,9 @@ export function attachSockets(io) {
     const member = async id => has(id) && await Room.exists({ _id: id, members: uid });
     const ready = (async () => {
       if (clustered) {
-        await state().insertOne({ _id: presenceId, onlineUser: uid, expiresAt: new Date(Date.now() + 75000) });
+        await state().insertOne({ _id: presenceId, onlineUser: uid, expiresAt: expires() });
         if (!s.connected) return state().deleteOne({ _id: presenceId });
-        heartbeat = setInterval(() => {
-          state().updateOne({ _id: presenceId }, { $set: { expiresAt: new Date(Date.now() + 75000) } })
-            .catch(() => console.warn('Presence refresh failed'));
-        }, 30000);
-        heartbeat.unref();
+        s.conn.on('packet', heartbeat);
       }
       const rooms = await Room.find({ members: uid }).select(clustered ? '_id members' : '_id');
       if (!s.connected) return;
@@ -117,6 +121,30 @@ export function attachSockets(io) {
     }
 
     attachHistory(s, handle);
+
+    // A broadcast can be lost during reconnects or between server workers.
+    // Reconcile metadata only, limited to this member and their own outgoing messages.
+    let lastSync = 0;
+    handle('live:sync', async ({ roomId, ids = [], curve }) => {
+      if (!Array.isArray(ids) || ids.length > 64 || !ids.every(validId) ||
+          (ids.length && !validId(roomId)) || (curve != null && !curveId(curve))) {
+        return { error: 'Invalid status request.' };
+      }
+      if (Date.now() - lastSync < 1000) return { retry: true };
+      lastSync = Date.now();
+      const rooms = await Room.find({ members: uid }).select('members');
+      const peers = [...new Set(rooms.flatMap(r => r.members.map(String)))];
+      const allowed = ids.length && rooms.some(r => String(r._id) === roomId);
+      const [present, rows, pending] = await Promise.all([
+        clustered ? online(peers) : peers.filter(id => io.sockets.adapter.rooms.has('user:' + id)),
+        allowed ? Message.find({ room: roomId, sender: uid, deleted: { $ne: true },
+          $or: ids.map(_id => ({ _id })) }).select('_id waitingFor unseenBy').lean() : [],
+        curve ? Message.find({ pending: uid + ':' + curve }).select('_id').limit(1).lean() : [],
+      ]);
+      const receipts = rows.map(row => ({ roomId, messageId: String(row._id), receipt: receiptStage(row) }))
+        .filter(r => r.receipt);
+      return { online: await visible(present), receipts, pending: !!pending.length };
+    });
 
     handle('message:send', async payload => {
       const { roomId, messageId, ciphertext, replyTo } = payload;

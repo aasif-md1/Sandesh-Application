@@ -226,6 +226,7 @@ export function runChatTests(mongo) {
       assert.equal((await request('/me', alice)).result.hideActivity, true);
       const viewer = await connect(bob, otherURL);
       assert.ok(!viewer.presence.includes(alice._id));
+      assert.ok(!(await send(viewer.s, 'live:sync', { ids: [] })).online.includes(alice._id));
       viewer.s.disconnect();
       const profile = (await request('/rooms', bob)).result[0].members.find(m => m._id === alice._id);
       assert.equal(profile.lastSeen, undefined);
@@ -695,6 +696,7 @@ export function runChatTests(mongo) {
       const stale = await encryptFor(alice, joined, { text: 'Stale roster' });
       await request('/rooms/' + group._id + '/leave', chris, undefined, 'DELETE');
       assert.ok((await send(a, 'message:send', stale)).error);
+      c.disconnect();
     });
 
     await t.test('Message yourself is private, unique, encrypted and restorable on linked devices', async () => {
@@ -741,7 +743,6 @@ export function runChatTests(mongo) {
     await t.test('author-only receipts require a saved copy and a separate visible-message confirmation', async () => {
       const direct = (await request('/dm/connect', alice, { username: chris.username, code: chris.userCode })).result;
       const roomId = direct._id;
-      const c = (await connect(chris)).s;
       const packet = await encryptFor(alice, direct, { text: 'Receipt test' });
       const ids = [packet.messageId];
       const page = async user => (await request('/rooms/' + roomId + '/messages', user)).result.at(-1);
@@ -752,15 +753,28 @@ export function runChatTests(mongo) {
       assert.equal(incoming.canConfirmView, true);
       for (const field of ['pending', 'unseenBy', 'waitingFor']) assert.equal(incoming[field], undefined);
       assert.ok((await send(b, 'message:viewed', { roomId, ids })).error);
+      // The recipient reconnects on a different worker without opening this chat.
+      const before = await connect(alice);
+      assert.ok(!before.presence.includes(chris._id));
+      before.s.disconnect();
+      const c = (await connect(chris, otherURL)).s;
       await send(c, 'read', { roomId });
       await transports.get(alice).receive();
       assert.equal((await page(alice)).receipt, 'sent');
+      const status = socket => send(socket, 'live:sync', { roomId, ids, curve: transports.get(chris).device });
+      const queued = await status(c);
+      assert.equal(queued.pending, true);
+      assert.deepEqual(queued.receipts, []);
+      assert.deepEqual((await status(b)).receipts, []);
       const events = [];
       a.on('message:receipts', batch => events.push(...batch.filter(x => x.roomId === roomId)));
       await transports.get(chris).receive();
       const delivered = await page(alice);
       assert.equal(delivered.receipt, 'delivered');
       assert.ok(delivered.ciphertext, 'another linked device is still offline');
+      const recovered = await status(a);
+      assert.deepEqual(recovered.receipts, [{ roomId, messageId: ids[0], receipt: 'delivered' }]);
+      assert.ok(recovered.online.includes(chris._id));
       await request('/me/activity', chris, { hidden: true }, 'PATCH');
       await send(c, 'message:viewed', { roomId, ids });
       assert.equal((await page(alice)).receipt, 'delivered');

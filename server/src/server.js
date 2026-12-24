@@ -38,6 +38,8 @@ const server = http.createServer(app);
 const io = new Server(server, {
   ...(hosted && { path: '/api/live', addTrailingSlash: false, transports: ['websocket'] }),
   allowRequest: (req, cb) => cb(null, (!hosted || storageReady) && ((!production && !req.headers.origin) || origins.has(req.headers.origin))),
+  pingInterval: 5000,
+  pingTimeout: 6500,
   maxHttpBufferSize: 4 * 1024 * 1024
 });
 app.set('io', io);
@@ -81,6 +83,7 @@ async function start() {
       const events = mongoose.connection.db.collection('sandesh_events');
       await Promise.all([
         state().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+        state().createIndex({ onlineUser: 1, expiresAt: 1 }, { partialFilterExpression: { onlineUser: { $exists: true } } }),
         events.createIndex({ createdAt: 1 }, { expireAfterSeconds: 90 })
       ]);
       io.adapter(createAdapter(events, { addCreatedAtField: true }));

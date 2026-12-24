@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Pause, Play, Square, X, Volume2 } from 'lucide-react';
+import { Mic, Pause, Play, Trash2, Volume2, Check } from 'lucide-react';
 import { validateVoice } from './crypto.js';
 
 const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
@@ -12,6 +12,7 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
   const [phase, setPhase] = useState('request');
   const [seconds, setSeconds] = useState(0);
   const capture = useRef(null);
+  const [level, setLevel] = useState(0);
   const stop = () => {
     const c = capture.current;
     if (!c || c.recorder.state === 'inactive') return;
@@ -21,12 +22,17 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
     setPhase('processing');
   };
   useEffect(() => {
-    let gone = false, timer, stream;
+    let gone = false, timer, stream, meter, context, samples;
+    const release = () => {
+      clearInterval(timer);
+      closeMic(stream);
+      if (context) context.close().catch(() => {});
+      context = null;
+    };
     const fail = message => {
       if (gone) return;
       gone = true;
-      clearInterval(timer);
-      closeMic(stream);
+      release();
       notify(message);
       cancel();
     };
@@ -36,7 +42,21 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
       if (!mimeType) return fail('This browser has no supported voice recording format.');
       stream = await source();
       if (gone) return closeMic(stream);
-      const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 48000 });
+      // A system permission prompt can temporarily hide the WebView.
+      // Never start a capture while the app is actually in the background.
+      if (document.hidden) return fail('Return to the chat and tap the microphone again.');
+      let recorder;
+      try { recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 48000 }); }
+      catch { recorder = new MediaRecorder(stream, { mimeType }); }
+      try {
+        context = new AudioContext();
+        const input = context.createMediaStreamSource(stream);
+        meter = context.createAnalyser();
+        meter.fftSize = 256;
+        samples = new Uint8Array(meter.fftSize);
+        input.connect(meter);
+        context.resume().catch(() => {});
+      } catch { meter = null; }
       const chunks = [];
       let size = 0;
       const c = capture.current = { recorder, stream, elapsed: 0, since: performance.now() };
@@ -48,10 +68,10 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
       };
       recorder.onerror = () => fail('Recording interrupted. Please try again.');
       recorder.onstop = () => {
-        closeMic(stream);
-        clearInterval(timer);
+        release();
         if (gone) return;
-        if (!size || size > 1940000) return fail('Try a shorter voice note.');
+        if (!size) return fail('No sound captured. Try recording again.');
+        if (size > 1940000) return fail('Try a shorter voice note.');
         const reader = new FileReader();
         reader.onerror = () => fail('Could not open this recording.');
         reader.onload = () => {
@@ -62,19 +82,23 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
         };
         reader.readAsDataURL(new Blob(chunks, { type: mimeType.split(';')[0] }));
       };
+      stream.getAudioTracks()[0]?.addEventListener('ended', stop);
       recorder.start(500);
       setPhase('recording');
       timer = setInterval(() => {
         if (recorder.state !== 'recording') return;
         const duration = (c.elapsed + performance.now() - c.since) / 1000;
+        if (meter) {
+          meter.getByteTimeDomainData(samples);
+          setLevel(Math.min(1, (Math.max(...samples) - Math.min(...samples)) / 84));
+        }
         setSeconds(Math.min(120, duration));
         if (duration >= 120) stop();
-      }, 200);
+      }, 100);
     }
-    begin().catch(e => fail(e.name === 'NotAllowedError' ? 'Allow microphone access to record a voice note.' : 'Microphone unavailable. Check the device and try again.'));
+    begin().catch(e => fail(e.name === 'NotAllowedError' ? 'Allow microphone access in app or site settings, then tap the mic again.' : 'Microphone unavailable. Check the device and try again.'));
     const hide = () => {
       if (document.hidden && capture.current) stop();
-      else if (document.hidden) fail('Recording cancelled.');
     };
     document.addEventListener('visibilitychange', hide);
     return () => {
@@ -83,7 +107,7 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
       document.removeEventListener('visibilitychange', hide);
       const recorder = capture.current?.recorder;
       if (recorder && recorder.state !== 'inactive') recorder.stop();
-      closeMic(stream);
+      release();
     };
   }, []);
   const toggle = () => {
@@ -101,15 +125,17 @@ export function VoiceRecorder({ onReady, cancel, notify, source = microphone }) 
     }
   };
   return <div className="record-line" onKeyDown={e => { if (e.key === 'Escape') cancel(); }}>
-    <button className="ib" autoFocus onClick={cancel} aria-label="Discard recording"><X size={19} /></button>
+    <button className="ib" autoFocus onClick={cancel} aria-label="Discard recording"><Trash2 size={19} /></button>
     <Mic size={17} className={phase === 'recording' ? 'live-mic' : ''} />
     <span role="status">{{request: 'Waiting for mic…', processing: 'Preparing…', recording: 'Recording', paused: 'Paused'}[phase]}</span>
     {['paused','recording'].includes(phase) && <>
-      <span>{clock(seconds)} / 2:00</span>
+      <span className="mic-meter" aria-hidden="true">{[.36,.7,1,.56,.88,.4].map((h,i) =>
+        <i key={i} style={{height: 3 + (phase === 'recording' ? level * h * 22 : 0)}} />)}</span>
+      <span>{clock(seconds)}</span>
       <button className="ib" onClick={toggle} aria-label={phase === 'paused' ? 'Resume recording' : 'Pause recording'}>
         {phase === 'paused' ? <Play size={18} /> : <Pause size={18} />}
       </button>
-      <button className="send" onClick={stop} aria-label="Stop and preview"><Square fill="currentColor" size={15} /></button>
+      <button className="send" onClick={stop} aria-label="Stop and preview"><Check size={21} /></button>
     </>}
   </div>;
 }
@@ -126,7 +152,7 @@ export function VoicePlayer({ voice }) {
     document.querySelectorAll('audio').forEach(a => { if (a !== player.current) a.pause(); });
     player.current.play().catch(() => setFailed(true));
   };
-  if (failed) return <small>Audio unavailable in this browser.</small>;
+  if (failed) return <button className="text-btn" onClick={() => setFailed(false)}>Audio unavailable · Retry</button>;
   return <div className="voice-player">
     <audio ref={player} src={voice.data} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
       onEnded={() => setTime(0)} onTimeUpdate={e => setTime(e.currentTarget.currentTime)}
