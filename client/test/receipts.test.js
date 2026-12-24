@@ -113,16 +113,26 @@ test('envelope opens only for a new read confirmation', async t => {
   const icon = () => document.querySelector('svg path').getAttribute('d');
 
   await show('sent');
+  const body = document.querySelector('.envelope-body');
+  const flap = document.querySelector('.flap');
   const outline = icon();
+  assert.equal(body.getAttribute('fill'), 'none');
+  assert.equal(flap.getAttribute('fill'), 'none');
   await show('delivered');
   const closed = icon();
-  assert.notEqual(outline, closed);
+  assert.equal(closed, outline);
+  assert.equal(document.querySelectorAll('svg path').length, 2);
+  assert.equal(body.getAttribute('fill'), 'currentColor');
+  assert.equal(flap.getAttribute('fill'), 'currentColor');
+  assert.equal(document.querySelector('svg').getAttribute('aria-label'), 'Delivered to everyone');
   assert.ok(!opening());
   await show('read');
   assert.equal(document.querySelector('svg').getAttribute('aria-label'), 'Read by everyone');
   assert.ok(opening());
   const opened = icon();
-  assert.notEqual(opened, closed);
+  assert.ok(opening() === flap);
+  assert.ok(document.querySelector('.letter'));
+  assert.equal(opened, closed);
   // React uses the WebKit event name on DOMs without AnimationEvent (JSDOM).
   await act(async () => {
     const event = window.AnimationEvent ? 'animationend' : 'webkitAnimationEnd';

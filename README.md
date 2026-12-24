@@ -99,7 +99,7 @@ The last receipt removes the encrypted payload and per-device key packets from t
 
 ### Message status
 
-Hold a message on a touchscreen or select its timestamp for actions and the status label. A closed envelope above the time means sent. The check on the envelope means at least one device for each original recipient saved a copy. An open teal envelope means each recipient also confirmed the decrypted bubble was visible in a focused conversation. This does not prove that a person read the text. Personal messages use a bookmark.
+Hold a message on a touchscreen or select its timestamp for actions and the status label. An outlined envelope above the time means sent. The same envelope fills with teal when at least one device for each original recipient saves a copy. The flap opens when each recipient also confirms the decrypted bubble was visible in a focused conversation. This does not prove that a person read the text. Personal messages use a bookmark.
 
 For new messages, the server tracks which recipient account IDs still owe each confirmation. Only the sender receives the aggregate status. With **Hide my activity** enabled, viewed confirmations are suppressed. Older clients, users who leave and hidden activity can keep a status from advancing. Opening the conversation, marking the inbox as read or unlinking a device cannot advance the sender's status by themselves. Earlier history is not retroactively marked read.
 

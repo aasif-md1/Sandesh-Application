@@ -316,23 +316,31 @@ button svg, .ib { flex:none; }
 }
 .bub time svg.receipt { width:16px; height:16px; }
 .bub time svg.receipt,.message-status svg.receipt { color:var(--mu); flex:none; }
-.bub time svg.receipt:is(.read,.saved),.message-status svg.receipt:is(.read,.saved) { color:var(--ink); }
-[data-theme=dark] .bub time svg.receipt:is(.read,.saved) { color:var(--brand-mint); }
+.bub time svg.receipt:is(.delivered,.read,.saved),.message-status svg.receipt:is(.delivered,.read,.saved) { color:var(--ink); }
+[data-theme=dark] .bub time svg.receipt:is(.delivered,.read,.saved) { color:var(--brand-mint); }
 .message-status {
   margin-top:10px; padding-top:10px; border-top:1px solid var(--line); color:var(--tx);
   display:flex; align-items:center; gap:8px; font-size:13px; font-weight:650;
 }
 .message-status .receipt { --out:var(--panel2); }
+/* Keep the same hinge and body across states. The flap pivots around its top edge. */
+.receipt.read .envelope-body { transform-origin:12px 5px; transform:translateY(3px) scaleY(.93); }
+.receipt.read .flap { transform-origin:12px 7px; transform:translateY(2px) scaleY(-1); }
 @media (prefers-reduced-motion:no-preference) {
-  .receipt.opening .flap { transform-origin:12px 10px; animation:open-envelope .36s ease-in-out; }
-  .receipt.opening .letter { animation:reveal-letter .36s ease-out; }
+  .receipt.opening .envelope-body { animation:settle-envelope .42s ease-in-out; }
+  .receipt.opening .flap { animation:open-envelope .42s ease-in-out; }
+  .receipt.opening .letter { animation:reveal-letter .42s ease-out; }
+  @keyframes settle-envelope {
+    from { transform:translateY(0) scaleY(1); }
+  }
   @keyframes open-envelope {
-    from { transform:scaleY(-1); }
-    80% { transform:scaleY(1.08); }
-    to { transform:scaleY(1); }
+    from { transform:translateY(0) scaleY(1); stroke:var(--out,var(--panel)); }
+    45% { transform:translateY(1px) scaleY(0); stroke:var(--out,var(--panel)); }
+    46% { stroke:currentColor; }
+    82% { transform:translateY(2px) scaleY(-1.12); }
   }
   @keyframes reveal-letter {
-    0%,45% { opacity:0; transform:translateY(3px); }
+    0%,40% { opacity:0; transform:translateY(3px); }
     to { opacity:1; transform:translateY(0); }
   }
 }
