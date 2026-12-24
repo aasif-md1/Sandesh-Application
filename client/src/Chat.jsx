@@ -32,6 +32,7 @@ import {
   Lock,
   Copy,
   LogOut,
+  ChevronRight,
   ChevronUp,
   WifiOff,
   Image as ImageIcon,
@@ -165,7 +166,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [conn, setConn] = useState(false);
   const [drafts, setDrafts] = useState({});
   const [gate,setGate] = useState(null);
-  const [unlocked,setUnlocked] = useState(null);
+  const [privateList,setPrivateList] = useState(false);
   const [outbox,setOutbox] = useState([]);
   const queues = useRef(new Map());
   const alive = useRef(true);
@@ -180,7 +181,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [lightbox, setLightbox] = useState(null);
 
   const ref = useRef({});
-  ref.current = { active, msgs, rooms, settings, prefs, modal, options, lightbox, forward };
+  ref.current = { privateList, active, msgs, rooms, settings, prefs, modal, options, lightbox, forward };
 
   const notify = (m) => {
     setToast(m);
@@ -190,7 +191,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
 
   const leavePrivate = () => {
     setGate(null);
-    setUnlocked(null);
+    setPrivateList(false);
+    setQ('');
+    setFilter('all');
     setActive(null);
     setModal(null);
     setForward(null);
@@ -199,18 +202,22 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     setOptions(null);
   };
   useLayoutEffect(() => {
-    if (unlocked && (active !== unlocked || modal === 'settings' || modal === 'profile')) {
-      setUnlocked(null);
-      if (active === unlocked) { setActive(null); setReply(null); }
+    if (privateList && ['settings','profile','new'].includes(modal)) {
+      leavePrivate();
+      setModal(modal);
+      return;
     }
-    if (active && prefs[active]?.locked && unlocked !== active) leavePrivate();
-  }, [active,unlocked,modal,prefs]);
+    // Revoke access if another tab changes a lock, even with a menu open.
+    if ((active && !!prefs[active]?.locked !== privateList) ||
+        (options && !!prefs[options]?.locked !== privateList) ||
+        (privateList && !rooms.some(r=>prefs[r._id]?.locked))) leavePrivate();
+  }, [active,privateList,modal,prefs,options,rooms]);
   useEffect(() => {
     alive.current = true;
     const hide = () => {
       if (!document.hidden) return;
       setGate(null);
-      if (ref.current.prefs[ref.current.active]?.locked) leavePrivate();
+      if (ref.current.privateList || ref.current.prefs[ref.current.active]?.locked) leavePrivate();
     };
     document.addEventListener('visibilitychange',hide);
     return () => { alive.current = false; document.removeEventListener('visibilitychange',hide); };
@@ -283,14 +290,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     : active ? () => { setReply(null); setActive(null); }
     : q ? () => setQ('')
     : filter !== 'all' ? () => setFilter('all')
-    : archived ? () => switchList(false) : null);
+    : privateList || archived ? () => switchList(false) : null);
   const switchList = mode => {
-    setModal(null);
+    leavePrivate();
     setArchived(mode);
-    setQ('');
-    setFilter('all');
-    setActive(null);
-    setReply(null);
   };
   useEffect(() => {
     if ('BroadcastChannel' in window) {
@@ -312,6 +315,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         if (matchMedia('(max-width:760px)').matches) setActive(null);
         requestAnimationFrame(() => { search.current?.focus(); search.current?.select(); });
       }
+      if (e.key === 'Escape' && current.privateList && e.target !== search.current && !current.active) leavePrivate();
       if (e.key === 'Escape' && e.target === search.current) {
         setQ('');
         search.current.blur();
@@ -567,7 +571,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           if (android && !ref.current.settings.keepArchived && row.sender._id !== me._id
             && ref.current.prefs[row.room]?.archived) reopen.add(row.room);
           if (row.sender._id !== me._id && (document.hidden || ref.current.active !== row.room)
-            && !ref.current.prefs[row.room]?.muted) incoming.push(row._id);
+            && !ref.current.prefs[row.room]?.muted && !ref.current.prefs[row.room]?.locked) incoming.push(row._id);
         }, running);
         if (!running()) return;
         failed = skipped > 0;
@@ -768,12 +772,17 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
 
   const open = (id, confirmed = false) => {
     if (!started) return notify('Opening secure storage…');
-    if (ref.current.prefs[id]?.locked && !confirmed && unlocked !== id) {
+    if (ref.current.prefs[id]?.locked && !confirmed && !privateList) {
       setModal(null);
       setGate({id,mode:'open'});
       return;
     }
-    if (confirmed) setUnlocked(id);
+    if (confirmed) {
+      setPrivateList(true);
+      setArchived(false);
+      setQ('');
+      setFilter('all');
+    } else if (!ref.current.prefs[id]?.locked) setPrivateList(false);
     if (id !== active) awayRoom.current = null;
     setOpeningUnread(rooms.find(r => r._id === id)?.unread || 0);
     setActive(id);
@@ -784,7 +793,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   };
 
   const add = (room) => {
-    setArchived(!!prefs[room._id]?.archived);
+    setArchived(!prefs[room._id]?.locked && !!prefs[room._id]?.archived);
     setFilter('all');
     setQ('');
     setRooms(rs => rs.some(r => r._id === room._id) ? rs : [room, ...rs]);
@@ -805,17 +814,20 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     }
   };
 
-  const list = useMemo(() => selectChats(rooms, prefs, r => view(r, me), filter, q, archived, settings.previews),
-    [rooms, prefs, me, q, filter, archived, settings.previews]);
-  const archivedCount = rooms.filter(r => prefs[r._id]?.archived).length;
-  const unreadCount = rooms.filter(r => !!prefs[r._id]?.archived === archived && (r.unread || prefs[r._id]?.unread)).length;
-  const totalUnread = rooms.reduce((n, r) => n + (prefs[r._id]?.muted ? 0 : r.unread), 0);
+  const list = useMemo(() => started ? selectChats(rooms,prefs,r=>view(r,me),filter,q,archived,settings.previews,privateList) : [],
+    [started,rooms,prefs,me,q,filter,archived,settings.previews,privateList]);
+  const publicRooms = started ? rooms.filter(r=>!prefs[r._id]?.locked) : [];
+  const hasLocked = started && publicRooms.length < rooms.length;
+  const archivedCount = publicRooms.filter(r=>prefs[r._id]?.archived).length;
+  const unreadCount = (privateList ? rooms.filter(r=>prefs[r._id]?.locked) : publicRooms)
+    .filter(r=>(privateList || !!prefs[r._id]?.archived===archived) && (r.unread || prefs[r._id]?.unread)).length;
+  const totalUnread = publicRooms.reduce((n,r)=>n+(prefs[r._id]?.muted ? 0 : r.unread),0);
   useEffect(() => {
     document.title = totalUnread ? '(' + totalUnread + ') Sandesh' : 'Sandesh';
     return () => { document.title = 'Sandesh'; };
   }, [totalUnread]);
 
-  const room = (!prefs[active]?.locked || unlocked === active) && rooms.find((r) => r._id === active);
+  const room = (!!prefs[active]?.locked === privateList) && rooms.find((r) => r._id === active);
   const visible = useMemo(() => visibleHistory(msgs[active],prefs[active]?.removed),[msgs[active],prefs[active]?.removed]);
   const askLock = id => {
     setOptions(null);
@@ -843,7 +855,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     <button onClick={() => setModal('settings')}>Manage linked devices</button>
     <button onClick={() => onLogout()}>Sign out</button>
   </main>;
-  const selectedRoom = rooms.find(r => r._id === options);
+  const selectedRoom = !!prefs[options]?.locked === privateList && rooms.find(r => r._id === options);
   const selectedFlags = prefs[options] || {};
   const optionsUnread = selectedRoom?.unread || selectedFlags.unread;
   const dark = settings.theme === 'dark' || (settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -903,11 +915,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       {/* Side list */}
       <aside className="side">
         <header>
-          {archived && <button className="ib" onClick={() => switchList(false)} aria-label="Back to chats"><ArrowLeft size={21} /></button>}
+          {(archived || privateList) && <button className="ib" onClick={() => switchList(false)} aria-label="Back to chats"><ArrowLeft size={21} /></button>}
           <div className="side-title">
-            <h2>{archived ? 'Archived' : 'Chats'}</h2>
+            <h2>{privateList ? 'Locked chats' : archived ? 'Archived' : 'Chats'}</h2>
             <ConnectionStatus waiting={started && !conn}/>
           </div>
+          {privateList ? <button className="ib" aria-label="Lock and close" onClick={()=>switchList(false)}><Lock size={20}/></button> : <>
           {!archived && <button className="ib mobile-settings" aria-label="Archived chats" onClick={() => switchList(true)}><Archive size={20} /></button>}
           <button className="ib mobile-settings" onClick={() => setModal('profile')} aria-label="Profile">
             <Avatar name={me.name} color={me.color} avatar={me.avatar} size={29} />
@@ -915,7 +928,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           <button className="ib mobile-settings" onClick={() => setModal('settings')} aria-label="Settings"><SettingsIcon size={22} /></button>
           <button className="ib fill" onClick={() => setModal('new')} aria-label="New chat">
             <SquarePen size={19} strokeWidth={1.6} />
-          </button>
+          </button></>}
         </header>
 
         <label className="search">
@@ -943,8 +956,13 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           ))}
         </div>
 
-        {android && !archived && started && <AlertOffer/>}
+        {android && !archived && !privateList && started && <AlertOffer/>}
         <div className="rooms">
+          {hasLocked && !privateList && !archived && !q && filter==='all' &&
+            <button className="locked-folder" onClick={()=>setGate({mode:'folder'})}>
+              <Lock size={18}/>Locked chats<ChevronRight size={17}/>
+            </button>}
+          {privateList && <p className="locked-note"><Lock size={13}/>Locks when you leave this section</p>}
           {list.map((r) => {
             const v = view(r, me);
             const flags = prefs[r._id] || {};
@@ -1000,7 +1018,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
               <button className="cta" onClick={() => setModal('new')}><SquarePen size={17}/>New chat</button>
               {selfButton(add)}
             </div>
-          ) : !list.length && (
+          ) : !list.length && !(hasLocked && !archived && !q && filter==='all') && (
             <div className="none">
               {loading ? 'Opening your chats…' : q ? 'No chats found.' : filter === 'unread' ? 'You’re all caught up.' :
                 archived ? 'No archived chats here.' : filter !== 'all' ? 'No chats in this filter.' :
@@ -1062,12 +1080,14 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           />
         ) : (
           <div className="empty">
+            {privateList ? <><Lock size={32}/><h2>Locked chats</h2><p>Select a chat to read it here.</p></> : <>
             <Postcard />
             <h2>{rooms.length ? 'Pick up a conversation' : 'Welcome to Sandesh'}</h2>
             <p>{rooms.length ? 'Open a chat from the list or start a new one.' : 'Use a friend’s username and chat code, or create a room for your group.'}</p>
             <button className="cta slim" onClick={() => setModal('new')}>
               <SquarePen size={16} /> New chat
             </button>
+            </>}
             <small className="empty-lock"><Lock size={13} /> New messages are end-to-end encrypted</small>
           </div>
         )}
@@ -1076,10 +1096,15 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       {gate && <ChatAccess key={gate.id} legacy={Object.values(prefs).some(p=>p.locked)} identity={identity} close={() => setGate(null)} gate={gate}
         confirm={async () => {
           setGate(null);
+          if (gate.mode === 'folder') {
+            switchList(false);
+            setPrivateList(true);
+            return;
+          }
           if (gate.mode === 'open') return open(gate.id,true);
           const locked = gate.mode === 'lock';
-          if (locked && active === gate.id) leavePrivate();
-          if (await savePrefs(data => updateFlags(data,gate.id,{locked}))) notify(locked ? 'Chat locked on this device' : 'Chat lock removed');
+          if (active === gate.id) leavePrivate();
+          if (await savePrefs(data => updateFlags(data,gate.id,{locked}))) notify(locked ? 'Moved to Locked chats' : 'Chat lock removed');
         }}/>}
       {selectedRoom && <ChatOptions toggleLock={() => askLock(options)} keepArchived={!android || settings.keepArchived} title={view(selectedRoom, me).title} flags={selectedFlags}
         unread={optionsUnread} close={() => setOptions(null)}
@@ -1801,7 +1826,7 @@ function RoomInfo({ locked, toggleLock, onWallpaper, wallpaper, inherited, muted
       <section className="panel-section">
         <h3>Chat settings</h3>
         <button className="panel-link" onClick={toggleLock}><Lock size={19}/>
-          <span><b>{locked ? 'Remove chat lock' : 'Lock chat'}</b><small>Use your separate chat PIN on this device</small></span>
+          <span><b>{locked ? 'Remove chat lock' : 'Lock chat'}</b><small>Protect this conversation in Locked chats</small></span>
         </button>
         <WallpaperLink value={wallpaper} inherited={inherited} onClick={onWallpaper} />
         {!v.self && <button className="panel-link" role="switch" aria-label="Mute notifications" aria-checked={muted} onClick={toggleMute}>

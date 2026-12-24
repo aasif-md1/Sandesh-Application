@@ -1,8 +1,9 @@
-export function selectChats(rooms, prefs, view, filter, query, archived, previews = true) {
+export function selectChats(rooms, prefs, view, filter, query, archived, previews = true, lockedOnly = false) {
   const needle = query.trim().toLowerCase().replace(/^@/, '');
   return rooms.filter(room => {
     const flags = prefs[room._id] || {};
-    if (Boolean(flags.archived) !== archived) return false;
+    if (!!flags.locked !== lockedOnly) return false;
+    if (!lockedOnly && Boolean(flags.archived) !== archived) return false;
     if (filter === 'unread' && !room.unread && !flags.unread) return false;
     if (filter === 'groups' && room.type === 'dm') return false;
     if (filter === 'direct' && room.type !== 'dm') return false;

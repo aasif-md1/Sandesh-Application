@@ -1,5 +1,7 @@
 import { get, set, setMany } from 'idb-keyval';
 
+import {android, phoneBiometric} from './mobile.js';
+
 const enc = new TextEncoder();
 const random = n => crypto.getRandomValues(new Uint8Array(n));
 const name = (uid,kind) => 'sandesh:local-lock:v1:'+uid+':'+kind;
@@ -45,6 +47,69 @@ export function verifyPin(uid,kind,pin) {
     const raw = await check(uid,kind,pin,saved);
     if (kind==='app') current = {uid,key:await importSecret(raw)};
   });
+}
+
+const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+async function proof(uid,kind,alias,raw) {
+  return b64(await crypto.subtle.digest('SHA-256',new Uint8Array([...aad(uid,kind+':'+alias),...new Uint8Array(raw)])));
+}
+export async function hasFingerprint(uid,kind) {
+  return android && !!(await get(name(uid,kind)))?.biometric;
+}
+function discard(kind,bio) {
+  if (android && bio) phoneBiometric({op:'delete',kind,alias:bio.alias}).catch(()=>{});
+}
+function ensureActive(signal) {
+  if (signal.aborted || document.hidden) throw new PinError('Use your PIN to continue.');
+}
+function biometricFailure(status) {
+  if (status==='cancel') return new PinError('Fingerprint cancelled. You can use your PIN.');
+  if (status==='unavailable') return new PinError('Fingerprint unavailable. Check your phone’s biometric settings or use your PIN.');
+  return new PinError('Use your PIN, then set up fingerprint again in Privacy.');
+}
+export function setFingerprint(uid,kind,pin,enabled,signal) {
+  return exclusive(uid,async()=>{
+    const slot = name(uid,kind);
+    const saved = await get(slot);
+    if (!android || !saved?.sealed || enabled===!!saved.biometric) throw new PinError('Reopen lock settings.');
+    const raw = await check(uid,kind,pin,saved);
+    let alias;
+    try {
+      ensureActive(signal);
+      let biometric = null;
+      if (enabled) {
+        alias = crypto.randomUUID();
+        const [status,iv,body] = (await phoneBiometric({op:'seal',kind,alias,secret:b64(raw)},signal)).split(':');
+        if (status!=='sealed' || atob(iv).length!==12 || atob(body).length!==48) throw biometricFailure(status);
+        biometric = {alias,iv,body,proof:await proof(uid,kind,alias,raw)};
+      }
+      ensureActive(signal);
+      await set(slot,{...saved,failures:0,until:0,biometric});
+      discard(kind,saved.biometric);
+    } catch (e) {
+      if (alias) discard(kind,{alias});
+      throw e;
+    } finally { new Uint8Array(raw).fill(0); }
+  });
+}
+export async function verifyFingerprint(uid,kind,signal) {
+  const slot = name(uid,kind);
+  const bio = (await get(slot))?.biometric;
+  if (!android || !bio) throw new PinError('Use your PIN to continue.');
+  ensureActive(signal);
+  const {alias,iv,body} = bio;
+  const [status,secret] = (await phoneBiometric({op:'open',kind,alias,iv,body},signal)).split(':');
+  if (status!=='opened') throw biometricFailure(status);
+  const raw = Uint8Array.from(atob(secret),c=>c.charCodeAt(0));
+  try {
+    if (raw.length!==32 || await proof(uid,kind,alias,raw)!==bio.proof) throw biometricFailure('failed');
+    const key = kind==='app' && await importSecret(raw);
+    await exclusive(uid,async()=>{
+      if ((await get(slot))?.biometric?.alias!==alias) throw biometricFailure('failed');
+      ensureActive(signal);
+      if (key) current = {uid,key};
+    });
+  } finally { raw.fill(0); }
 }
 
 async function wrap(uid,value,key) {
@@ -106,7 +171,11 @@ export function configurePin(uid,kind,mode,oldPin,nextPin,code) {
       const key = await derive(uid,kind,nextPin,next);
       next.sealed = await crypto.subtle.encrypt({name:'AES-GCM',iv:next.iv,additionalData:aad(uid,kind)},key,raw);
     }
-    if (kind!=='app') return set(slot,next);
+    if (kind!=='app') {
+      await set(slot,next);
+      discard(kind,saved?.biometric);
+      return;
+    }
     const key = await importSecret(raw);
     const entries = [[slot,next]];
     const convert = value => !value || mode==='reset' ? null : removing
@@ -117,6 +186,7 @@ export function configurePin(uid,kind,mode,oldPin,nextPin,code) {
     const temporary = window.sessionStorage.getItem(ticket);
     const converted = temporary && await convert(JSON.parse(temporary));
     await setMany(entries);
+    discard(kind,saved?.biometric);
     current = removing ? null : {uid,key};
     if (mode==='reset') window.sessionStorage.removeItem(ticket);
     else if (converted) window.sessionStorage.setItem(ticket,JSON.stringify(converted));

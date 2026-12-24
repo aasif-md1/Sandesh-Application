@@ -44,6 +44,33 @@ export function listenGallery(listener) {
 }
 
 let port;
+const biometricRequests = new Map();
+export function phoneBiometric(payload, signal) {
+  if (!android || signal?.aborted) return Promise.resolve('cancel');
+  return new Promise(resolve => {
+    const id = crypto.randomUUID();
+    let posted = false;
+    const post = () => {
+      if (posted || !port) return;
+      port.postMessage('bio:' + JSON.stringify({...payload,id}));
+      posted = true;
+    };
+    const finish = result => {
+      clearTimeout(timeout);
+      biometricRequests.delete(id);
+      signal?.removeEventListener('abort',cancel);
+      resolve(result);
+    };
+    const cancel = () => {
+      if (posted) port.postMessage('bio:' + JSON.stringify({id,op:'cancel'}));
+      finish('cancel');
+    };
+    const timeout = setTimeout(cancel,65000);
+    biometricRequests.set(id,{post,finish});
+    signal?.addEventListener('abort',cancel,{once:true});
+    post();
+  });
+}
 let save;
 if (android) {
   document.documentElement.dataset.platform = 'android';
@@ -56,9 +83,14 @@ if (android) {
   const theme = () => port?.postMessage('theme:' + document.documentElement.dataset.theme);
   new MutationObserver(theme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   window.addEventListener('message', event => {
-    if (event.data !== 'sandesh:android' || event.ports.length !== 1 || event.source) return;
+    if (event.data !== 'sandesh:android' || event.ports.length !== 1 || event.source || port) return;
     port = event.ports[0];
     port.onmessage = async ({ data }) => {
+      if (typeof data === 'string' && data.startsWith('bio:')) {
+        const [,id,...parts] = data.split(':');
+        biometricRequests.get(id)?.finish(parts.join(':'));
+        return;
+      }
       if (typeof data === 'string' && data.startsWith('shelf:')) {
         shelfListener?.(data.slice(6));
         return;
@@ -82,6 +114,7 @@ if (android) {
         save = null;
       }
     };
+    biometricRequests.forEach(r=>r.post());
     theme();
     if (shelfListener) shelfCommand('list');
     if (dockVisible) port.postMessage('dock:on');
@@ -105,7 +138,7 @@ export async function saveFileToDevice(blob, name) {
   });
 }
 
-// The Android channel only receives identifiers for deduplication and muting.
+// The alerts channel only receives identifiers for deduplication and muting.
 // No message text, media, names, recovery keys or session credentials.
 let alertsProfile;
 let alertsState = 'off';
@@ -115,7 +148,7 @@ export function syncPhoneAlerts(user, prefs) {
   if (!android) return;
   alertsProfile = user ? {
     type: 'profile', user,
-    muted: Object.keys(prefs).filter(id => prefs[id]?.muted)
+    muted: Object.keys(prefs).filter(id => prefs[id]?.muted || prefs[id]?.locked)
   } : { type: 'logout' };
   port?.postMessage('alerts:' + JSON.stringify(alertsProfile));
 }

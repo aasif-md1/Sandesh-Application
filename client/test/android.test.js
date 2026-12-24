@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
@@ -6,7 +7,7 @@ import { act, createElement } from 'react';
 import { fileURLToPath } from 'node:url';
 
 test('Android routes handle Back in order and document exports send the complete file', async t => {
-  const { window } = new JSDOM('<div id="root"></div>', { url: 'https://example.invalid/' });
+  const { window } = new JSDOM('<div id="root"></div>', { url: 'https://example.invalid/', pretendToBeVisual:true });
   Object.assign(globalThis, { window, document: window.document, MutationObserver: window.MutationObserver,
     IS_REACT_ACT_ENVIRONMENT: true });
   process.env.VITE_SANDESH_ANDROID = '1';
@@ -67,8 +68,8 @@ test('Android routes handle Back in order and document exports send the complete
   assert.equal(sent.at(-1), 'save:' + bytes.length + ':' + name);
   // Android updates permission state independently of the document picker.
   await port.onmessage({ data: 'alerts:blocked' });
-  syncPhoneAlerts('user', { a: { muted: true }, b: { muted: false, draft: 'private' } });
-  assert.deepEqual(JSON.parse(sent.at(-1).slice(7)), { type: 'profile', user: 'user', muted: ['a'] });
+  syncPhoneAlerts('user', { a: { muted: true }, b: { muted: false, draft: 'private' }, c: { locked:true } });
+  assert.deepEqual(JSON.parse(sent.at(-1).slice(7)), { type: 'profile', user: 'user', muted: ['a','c'] });
   openAlertSettings();
   assert.equal(sent.at(-1), 'alerts:{"type":"settings"}');
   changePhoneAlerts(true);
@@ -90,6 +91,52 @@ test('Android routes handle Back in order and document exports send the complete
   const cancelled = saveFileToDevice(file, name);
   await port.onmessage({ data: 'cancel' });
   assert.equal(await cancelled, false);
+
+  // Simulate only the native transport. A positive flag, cancelled request or
+  // secret from a different lock must never unlock either scope.
+  const pins = await vite.ssrLoadModule('/src/devicePins.js');
+  const uid='bio-test', ac=new AbortController(), secrets=new Map();
+  const signal=ac.signal;
+  let outcome='normal';
+  port.postMessage = value=>{
+    assert.ok(value.startsWith('bio:'));
+    const {op,kind,alias,id,secret}=JSON.parse(value.slice(4));
+    const key=kind+alias;
+    let answer;
+    if(op==='seal') {
+      assert.equal(atob(secret).length,32);
+      secrets.set(key,secret);
+      answer='sealed:'+btoa('i'.repeat(12))+':'+btoa('c'.repeat(48));
+    } else if(op==='delete') {
+      secrets.delete(key);
+      answer='deleted';
+    } else answer=outcome==='normal' ? 'opened:'+secrets.get(key) : outcome;
+    queueMicrotask(()=>port.onmessage({data:'bio:'+id+':'+answer}));
+  };
+  await pins.configurePin(uid,'app','setup',null,'395072');
+  await pins.configurePin(uid,'chat','setup',null,'920537');
+  await assert.rejects(pins.setFingerprint(uid,'app','920537',true,signal),/Incorrect/);
+  assert.equal(secrets.size,0);
+  await pins.setFingerprint(uid,'app','395072',true,signal);
+  assert.equal(await pins.hasFingerprint(uid,'chat'),false);
+  await pins.setFingerprint(uid,'chat','920537',true,signal);
+  const ticket=await pins.protectResume(uid,{version:1});
+  pins.dropPinKey();
+  await pins.verifyFingerprint(uid,'chat',signal);
+  for(outcome of ['cancel','true','opened:'+Array.from(secrets.values())[1]]) {
+    await assert.rejects(pins.verifyFingerprint(uid,'app',signal));
+    assert.equal(await pins.openResume(uid,ticket),null);
+  }
+  outcome='normal';
+  await pins.verifyFingerprint(uid,'app',signal);
+  assert.deepEqual(await pins.openResume(uid,ticket),{version:1});
+  await pins.setFingerprint(uid,'chat','920537',false,signal);
+  await assert.rejects(pins.verifyFingerprint(uid,'chat',signal));
+  assert.equal(await pins.hasFingerprint(uid,'app'),true);
+  await pins.configurePin(uid,'app','change','395072','503169');
+  assert.equal(await pins.hasFingerprint(uid,'app'),false);
+  assert.equal(secrets.size,0);
+  await pins.verifyPin(uid,'chat','920537');
 
   const { api, startupRead } = await vite.ssrLoadModule('/src/api.js');
   let requests = 0;

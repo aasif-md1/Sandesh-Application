@@ -288,3 +288,17 @@ test('uncertain forward and stop never send later messages or repeat successes',
   assert.deepEqual(completed,[1]);
   assert.equal(await runSelection([1,2,3],async()=>true,()=>{},id=>id!==2),1);
 });
+
+test('locked chats only appear in the private section, including archived conversations',()=>{
+  const rooms=['one','two','three'].map(_id=>({_id,unread:1,type:'dm'}));
+  const prefs={one:{locked:true},two:{locked:true,archived:true},three:{}};
+  const list=(filter,query,archive,locked)=>selectChats(rooms,prefs,r=>({title:r._id}),filter,query,archive,true,locked).map(r=>r._id);
+  assert.deepEqual(list('all','',false),['three']);
+  assert.deepEqual(list('unread','',false),['three']);
+  assert.deepEqual(list('all','one',false),[]);
+  assert.deepEqual(list('all','',true),[]);
+  assert.deepEqual(list('all','',false,true),['one','two']);
+  assert.deepEqual(list('direct','two',false,true),['two']);
+  prefs.two.locked=false;
+  assert.deepEqual(list('all','',true),['two']);
+});

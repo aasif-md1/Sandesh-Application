@@ -15,6 +15,7 @@ export function ChatAccess({gate, identity, close, confirm, legacy}) {
   if (mode==='error') return <button className="toast" onClick={close}>Chat lock unavailable. Tap to close.</button>;
   return <PinDialog uid={identity.uid} kind="chat" mode={mode}
     legacyIdentity={mode==='setup' && legacy ? identity : null}
-    action={{open:'Unlock chat',lock:'Lock chat',remove:'Remove chat lock'}[gate.mode]}
+    allowBio={gate.mode==='folder' || gate.mode==='open'}
+    action={{folder:'Unlock chats',open:'Unlock chat',lock:'Lock chat',remove:'Remove chat lock'}[gate.mode]}
     close={close} done={confirm}/>;
 }
