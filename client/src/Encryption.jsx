@@ -4,6 +4,7 @@ import { api, errMsg } from './api.js';
 import { newRecoveryCode, makeIdentity, recoveryKey, fingerprint } from './crypto.js';
 import { hasDevicePassword, resumeDevice, unlockDevice, pin, recoverHere } from './vault.js';
 import { Logo } from './ui.jsx';
+import RememberBrowser from './RememberBrowser.jsx';
 
 export default function Encryption({ me, autoLock, onUnlock, logout, initialPassword, onForgot }) {
   const [request] = useState(() => initialPassword.current?.reset ? initialPassword.current : undefined);
@@ -29,7 +30,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
       if (!active) return;
       const local = await hasDevicePassword(uid, data);
       if (!active) return;
-      if (local && !request && !preset && window.performance.getEntriesByType?.('navigation')[0]?.type === 'reload') {
+      if (local && !request && !preset) {
         const identity = await resumeDevice(me, data, autoLock);
         if (!active) return;
         if (identity) return onUnlock(identity);
@@ -133,6 +134,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
           <small className="muted">Use a unique password, different from your Google password. Only an encrypted copy of your key is kept in this browser.</small>
         </>}
         </>}
+        <RememberBrowser disabled={busy}/>
         <button className="cta" disabled={busy || (setup && !code) || (creating && !saved)}>
           {busy ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}
           {creating ? 'Enable encryption' : setup ? 'Save and unlock chats' : 'Unlock chats'}

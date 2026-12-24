@@ -363,8 +363,8 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                   } catch (e) { notify(errMsg(e)); }
                 }} />
               <Switch on={!!s.autoLock} set={autoLock => set({ autoLock })} label="Auto-lock after 5 minutes"
-                hint="Lock this tab when idle. Unlock with your device password. Unsent drafts will be cleared." />
-              {onLock && <button className="cta slim" onClick={onLock}>Lock this tab now</button>}
+                hint="After 5 minutes without activity, lock chats in all tabs of this browser. Unsent drafts will be cleared." />
+              {onLock && <button className="cta slim" onClick={onLock}>Lock this browser now</button>}
               {historyStorage && <HistoryStorage {...historyStorage} />}
               <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />
               <form className="stack" autoComplete="off" onSubmit={async event => {

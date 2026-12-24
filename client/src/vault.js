@@ -1,4 +1,4 @@
-import { clearTab, idleLimit, lastActivity, readTab, tabWriter } from './tabSession.js';
+import { clearTab, idleLimit, lastActivity, readUnlock, resumeGuard, saveUnlock } from './tabSession.js';
 import { get, setMany, update, del } from 'idb-keyval';
 import { fingerprint, recoveryKey, unlockIdentity, to64, from64, hex, signature } from './crypto.js';
 
@@ -104,33 +104,40 @@ async function rememberBrowser(me, record, password, code, identity) {
   await setMany([[slot(uid), vault], [loginSlot(me.username), { uid, sealed, refreshedFor: record.tag }], [resetSlot(uid), key]]);
 }
 
-async function tabCipher(uid, record, iv) {
+async function resumeCipher(uid, record, iv, version) {
   if (!record.resumeTag || !record.publicKey) throw new Error('No session');
   const [vault, key] = await Promise.all([get(slot(uid)), get(resetSlot(uid))]);
   if (!vault || !key || key.extractable) throw new Error('No device key');
-  const binding = ['sandesh-tab-v1', uid, record.resumeTag, record.publicKey, to64(vault.iv)];
+  const binding = ['sandesh-resume-v2', uid, record.resumeTag, record.publicKey, to64(vault.iv), version];
   return [{ name: 'AES-GCM', iv, additionalData: encoder.encode(JSON.stringify(binding)) }, key];
 }
 
 export async function resumeDevice(me, record, autoLock) {
   const uid = me._id;
   try {
-    const saved = readTab();
-    if (!saved || (autoLock && Date.now() >= lastActivity() + idleLimit)) throw new Error('Locked');
-    const [algorithm, key] = await tabCipher(uid, record, from64(saved.iv));
+    const guard = resumeGuard();
+    const saved = await readUnlock(guard);
+    if (!saved) return null;
+    const locked = () => {
+      if (!guard.current()) return true;
+      if (!autoLock || Date.now() < lastActivity() + idleLimit) return false;
+      clearTab();
+      return true;
+    };
+    if (locked()) return null;
+    const [algorithm, key] = await resumeCipher(uid, record, from64(saved.iv), guard.version);
     const raw = await crypto.subtle.decrypt(algorithm, key, from64(saved.data));
     const identity = await unlockIdentity(uid, record, await recoveryKey(new TextDecoder().decode(raw)));
     await pin(uid, uid, await fingerprint(record.publicKey));
-    if (autoLock && Date.now() >= lastActivity() + idleLimit) throw new Error('Locked');
-    return identity;
+    return locked() ? null : identity;
   } catch {
-    clearTab();
+    // A stale or damaged ticket cannot replace a normal password unlock.
     return null;
   }
 }
 
 export async function unlockDevice(me, record, password, recovery) {
-  const save = tabWriter();
+  const guard = resumeGuard();
   const uid = me._id;
   const code = recovery ?? await openCode(uid, record.publicKey, await get(slot(uid)), password);
   const identity = await unlockIdentity(uid, record, await recoveryKey(code));
@@ -141,10 +148,11 @@ export async function unlockDevice(me, record, password, recovery) {
   }
   try {
     const iv = random(12);
-    const [algorithm, key] = await tabCipher(uid, record, iv);
+    const [algorithm, key] = await resumeCipher(uid, record, iv, guard.version);
     const data = await crypto.subtle.encrypt(algorithm, key, encoder.encode(code));
-    save({ iv: to64(iv), data: to64(new Uint8Array(data)) });
-  } catch { /* Optional reload support must never prevent a password unlock. */ }
+    await saveUnlock(guard, { iv: to64(iv), data: to64(new Uint8Array(data)) });
+  } catch { /* Optional browser resume must never prevent a password unlock. */ }
+  if (!guard.current()) throw new Error('Browser locked during unlock');
   return identity;
 }
 

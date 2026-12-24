@@ -43,3 +43,5 @@
   .authcard .verify-panel form { margin-top:16px; gap:10px; }
   .verify-panel .auth-hint { margin-top:8px; }
 }
+.authcard .remember-browser, .key-card .remember-browser { font-size:14px; font-weight:500; line-height:1.4; cursor:pointer; }
+.remember-browser input { flex:none; accent-color:var(--ink); cursor:pointer; }

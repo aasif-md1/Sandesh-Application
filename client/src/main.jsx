@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api, identify, socket, errMsg } from './api.js';
 import { useSettings } from './settings.js';
 import Auth, { AuthShell } from './Auth.jsx';
-import { clearTab, lastActivity, touchTab, idleLimit } from './tabSession.js';
+import { clearTab, lastActivity, touchTab, idleLimit, listenForLock, resumeGuard } from './tabSession.js';
 import { del } from 'idb-keyval';
 import { Logo } from './ui.jsx';
 import '@fontsource-variable/dm-sans';
@@ -25,8 +25,14 @@ function App() {
   const [settings, setSettings] = useSettings();
   const initialPassword = useRef();
   const previousAutoLock = useRef(settings.autoLock);
+  const session = useRef(null);
+  const openChats = identity => {
+    session.current = resumeGuard();
+    setIdentity(identity);
+  };
   const enter = (user, password, restoring = false) => {
-    if (!restoring || window.performance.getEntriesByType?.('navigation')[0]?.type !== 'reload') clearTab();
+    if (!restoring) clearTab(true);
+    session.current = resumeGuard();
     if (user) setForgot(false);
     initialPassword.current = password;
     setIdentity(null);
@@ -34,12 +40,24 @@ function App() {
     setMe(user);
     setReady(true);
   };
-  const lock = () => {
-    clearTab();
+  const closeChats = () => {
     initialPassword.current = undefined;
     socket.disconnect();
     setIdentity(null);
   };
+  const lock = () => {
+    clearTab();
+    session.current = resumeGuard();
+    closeChats();
+  };
+  useEffect(() => listenForLock(sessionChanged => {
+    closeChats();
+    // Never request a different account's encryption record under a stale user ID.
+    if (sessionChanged) {
+      enter(null, undefined, true);
+      session.current = null;
+    } else session.current = resumeGuard();
+  }), []);
   useEffect(() => {
     if (!identity) return;
     const previous = previousAutoLock.current;
@@ -48,12 +66,13 @@ function App() {
     let deadline = ((previous && lastActivity()) || touchTab()) + idleLimit, timer;
     function check() {
       clearTimeout(timer);
+      deadline = Math.max(deadline, lastActivity() + idleLimit);
       if (Date.now() >= deadline) return lock();
       timer = setTimeout(check, deadline - Date.now());
     }
     function activity(event) {
       if (!event.isTrusted || document.hidden) return;
-      if (Date.now() < deadline) deadline = touchTab() + idleLimit;
+      if (Date.now() < Math.max(deadline, lastActivity() + idleLimit)) deadline = touchTab() + idleLimit;
       check();
     }
     const events = ['keydown', 'pointerdown', 'wheel', 'touchstart'];
@@ -71,14 +90,21 @@ function App() {
   const expire = () => {
     del('sandesh:unlock').catch(() => {});
     socket.disconnect();
-    enter(null);
+    // An old request may finish after a different tab has already signed in.
+    if (session.current?.current()) clearTab(true);
+    enter(null, undefined, true);
+    session.current = null;
   };
   const restore = async () => {
     setError('');
-    try { enter((await api.get('/me')).data, undefined, true); }
+    session.current = resumeGuard();
+    try {
+      const { data } = await api.get('/me');
+      if (session.current) enter(data, undefined, true);
+    }
     catch (e) {
-      if (e.response?.status === 401) expire();
-      else setError(errMsg(e));
+      // The response interceptor already handles expired sessions.
+      if (e.response?.status !== 401) setError(errMsg(e));
     }
   };
   useEffect(() => {
@@ -117,7 +143,7 @@ function App() {
   return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
     {identity?.uid === me._id
       ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
-      : <Encryption key={me._id} autoLock={settings.autoLock} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={setIdentity} logout={logout} />}
+      : <Encryption key={me._id} autoLock={settings.autoLock} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={openChats} logout={logout} />}
   </Suspense>;
 }
 class AppBoundary extends Component {

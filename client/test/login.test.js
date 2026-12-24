@@ -50,7 +50,7 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
   const { default: Encryption } = await load('Encryption.jsx');
   const { api } = await load('api.js');
   const { newRecoveryCode, makeIdentity, recoveryKey } = await load('crypto.js');
-  const { clearTab, idleLimit } = await load('tabSession.js');
+  const { clearTab, idleLimit, resumeGuard, saveUnlock, listenForLock } = await load('tabSession.js');
   const { passwordProof, unlockDevice, resumeDevice } = await load('vault.js');
   const me = { _id: 'abcd'.repeat(6), username: 'maya' };
   const code = newRecoveryCode();
@@ -89,14 +89,18 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
     for (let n = 0; n < 150 && !check(); n++) await act(() => new Promise(resolve => setTimeout(resolve, 20)));
     assert.ok(check(), 'Timed out waiting for form state');
   };
+  await clearTab();
   await unlockDevice(me, record, password, code);
-  const ticket = 'sandesh:tab:v1';
-  const first = window.sessionStorage.getItem(ticket);
-  assert.ok(first);
-  for (const value of [code, password, record.resumeTag]) assert.ok(!first.includes(value));
+  const ticket = 'sandesh:resume:v2';
+  const first = await get(ticket);
+  assert.ok(first?.iv && first.data);
+  assert.equal(window.sessionStorage.getItem(ticket), null);
+  for (const value of [code, password, record.resumeTag]) {
+    assert.ok(!JSON.stringify(first).includes(value));
+    assert.ok(!JSON.stringify(window.localStorage).includes(value));
+  }
   assert.equal((await resumeDevice(me, record, true)).publicKey, record.publicKey);
   assert.equal(await resumeDevice(me, { ...record, resumeTag: 'd4'.repeat(32) }, true), null);
-  assert.equal(window.sessionStorage.getItem(ticket), null);
   await assert.rejects(passwordProof(me.username, 'wrong test password'));
   await act(async () => root.render(createElement(Auth, { onAuth: (...args) => { auth = args; } })));
   await until(() => $('#username'));
@@ -141,22 +145,69 @@ test('sign in, request a reset, correct a pasted OTP and reopen the same identit
   assert.equal(unlocked.publicKey, record.publicKey);
   await assert.rejects(passwordProof(me.username, password));
   assert.notEqual((await passwordProof(me.username, replacement)).token, proof.token);
-  const next = window.sessionStorage.getItem(ticket);
-  window.performance.getEntriesByType = () => [{ type: 'reload' }];
+  const next = await get(ticket);
+  assert.ok(next && next.iv !== first.iv);
+  // A previous password vault or a damaged copy must not open these chats.
+  await setMany([[ticket, first]]);
+  assert.equal(await resumeDevice(me, record, false), null);
+  await setMany([[ticket, { ...next, data: first.data }]]);
+  assert.equal(await resumeDevice(me, record, false), null);
+  await setMany([[ticket, next]]);
+  assert.equal(await resumeDevice({ ...me, _id: 'other' }, record, false), null);
+
+  // Same browser profile, new tab session, fresh navigation the next morning.
+  window.sessionStorage.clear();
+  window.localStorage.setItem('sandesh:activity:v2', String(Date.now() - 12 * 3600000));
+  window.performance.getEntriesByType = () => [{ type: 'navigate' }];
   unlocked = null;
-  const reload = key => act(async () => root.render(createElement(Encryption, { key, me, autoLock: true,
-    initialPassword: {}, onUnlock: identity => { unlocked = identity; } })));
-  await reload(1);
+  const reopen = (key, autoLock = false) => act(async () => root.render(createElement(Encryption, {
+    key, me, autoLock, initialPassword: {}, onUnlock: identity => { unlocked = identity; }
+  })));
+  await reopen(1);
   await until(() => unlocked);
   assert.equal(unlocked.publicKey, record.publicKey);
-  clearTab();
+  assert.equal($('input[name=devicePassword]'), null);
+
   unlocked = null;
-  await reload(2);
+  window.localStorage.setItem('sandesh:activity:v2', String(Date.now() - idleLimit));
+  await reopen(2, true);
+  await until(() => $('input[name=devicePassword]'));
+  assert.equal(unlocked, null, 'idle deadline survives restart');
+  assert.equal(await get(ticket), undefined, 'expired unlock is removed');
+  const guard = resumeGuard();
+  await clearTab();
+  await saveUnlock(guard, next);
+  assert.equal(await get(ticket), undefined, 'lock cancels an in-flight save');
+  await setMany([[ticket, next]]);
+  assert.equal(await resumeDevice(me, record, false), null, 'lock invalidates old tickets');
+  await clearTab();
+  await reopen(3);
   await until(() => $('input[name=devicePassword]'));
   assert.equal(unlocked, null);
-  window.sessionStorage.setItem(ticket, first);
-  assert.equal(await resumeDevice(me, record, false), null, 'old password vault retired');
-  window.sessionStorage.setItem(ticket, next);
-  window.sessionStorage.setItem('sandesh:activity:v1', String(Date.now() - idleLimit));
-  assert.equal(await resumeDevice(me, record, true), null, 'idle deadline survives reload');
+
+  // Shared computers keep same-tab reload support without persisting an unlock.
+  assert.equal($('.remember-browser input').checked, true);
+  await click('.remember-browser input');
+  await fill('input[name=devicePassword]', replacement);
+  await submit();
+  await until(() => unlocked);
+  assert.equal(await get(ticket), undefined);
+  assert.ok(window.sessionStorage.getItem(ticket));
+  window.performance.getEntriesByType = () => [{ type: 'reload' }];
+  unlocked = null;
+  await reopen(4);
+  await until(() => unlocked);
+  assert.equal(unlocked.publicKey, record.publicKey);
+  window.performance.getEntriesByType = () => [{ type: 'navigate' }];
+  assert.equal(await resumeDevice(me, record, false), null, 'opt-out rejects restored tab storage');
+  assert.equal(window.sessionStorage.getItem(ticket), null);
+
+  let closed = 0;
+  const stop = listenForLock(changed => { closed += changed ? 10 : 1; });
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'sandesh:lock:v2' }));
+  assert.equal(closed, 1);
+  window.dispatchEvent(new window.StorageEvent('storage', { key: 'sandesh:lock:v2', newValue: 'session:new' }));
+  assert.equal(closed, 11);
+  stop();
+  await clearTab();
 });

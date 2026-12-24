@@ -45,6 +45,20 @@ export function useSettings() {
     }
   }, [s]);
 
+  useEffect(() => {
+    if (preview) return;
+    function syncLock(event) {
+      if (event.key !== 'sandesh_settings') return;
+      try {
+        const saved = JSON.parse(localStorage.getItem(event.key));
+        if (typeof saved?.autoLock !== 'boolean') return;
+        set(current => current.autoLock === saved.autoLock ? current : { ...current, ...saved });
+      } catch { /* Keep the current lock policy. */ }
+    }
+    window.addEventListener('storage', syncLock);
+    return () => window.removeEventListener('storage', syncLock);
+  }, []);
+
   useLayoutEffect(() => {
     const d = document.documentElement;
     const mq = matchMedia('(prefers-color-scheme: dark)');

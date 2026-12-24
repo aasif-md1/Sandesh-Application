@@ -3,6 +3,7 @@ import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, Eye
 import { retireLegacyAccounts } from './retireLegacyAccounts.js';
 import { api, errMsg } from './api.js';
 import { Logo } from './ui.jsx';
+import RememberBrowser from './RememberBrowser.jsx';
 import Landscape from './Landscape.jsx';
 
 import CodeForm from './CodeForm.jsx';
@@ -205,6 +206,7 @@ export function AuthForm({ onAuth, provider, mode, setMode }) {
               </div>
               {create && <small className="auth-note">Use 12+ characters for this browser. Never enter your Google password.</small>}
             </div>}
+            {(create || passwordLogin) && <RememberBrowser disabled={busy}/>}
             {err && <p className="err" role="alert">{err}</p>}
             {provider && !passwordLogin && <div id="clerk-captcha"/>}
             <button className="cta" disabled={busy || (create && !reserved?.reservation)}>

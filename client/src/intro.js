@@ -7,6 +7,12 @@ function ease(time, start, end) {
   return t * t * (3 - 2 * t);
 }
 
+// Ease the type in and out with zero velocity and acceleration at rest.
+function settle(value, start, end) {
+  const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
+  return t * t * t * (10 + t * (6 * t - 15));
+}
+
 const name = 'Sandesh';
 function wordmark(ctx, w, y, size, focus, opacity, dark) {
   if (opacity <= 0) return;
@@ -14,7 +20,11 @@ function wordmark(ctx, w, y, size, focus, opacity, dark) {
   ctx.font = titleFont;
   ctx.fillStyle = dark ? '#edfffa' : '#0a3636';
   const widths = Array.from(name, c => ctx.measureText(c).width);
-  const space = -2.8 + 9 * (1 - focus);
+  const space = -2.8 + 3.6 * (1 - focus);
+  if (focus < .94 && 'filter' in ctx) {
+    const blur = (1 - focus) ** 2 * size * .032 * ctx.getTransform().a;
+    if (blur > .15) ctx.filter = 'blur(' + blur + 'px)';
+  }
   const width = widths.reduce((a, b) => a + b) + space * (name.length - 1);
   // Fade before the outer letters reach either edge on narrow screens.
   ctx.globalAlpha = opacity * (1 - ease(width * size / 64, w * .83, w * .99));
@@ -45,19 +55,20 @@ export function createIntro(svg) {
     const start = Math.max(w / 508, h / 525);
     const end = Math.max(w / 320, h / 164);
     const scale = rest * Math.pow(start / rest, pull) * Math.pow(end / rest, push);
-    const focus = ease(time, 510, 1050);
+    const focus = settle(time, 535, 1100);
     const centerY = h / 2 - font * .68 * ease(time, 355, 925) * (1 - push);
     const focusX = 627 + 104 * pull - 25 * push;
     const focusY = 641 + 15 * pull + 59 * push;
     ctx.fillStyle = dark ? '#0b191d' : '#fafbf8';
     ctx.fillRect(0, 0, w, h);
 
-    // The entire word settles into focus together. On the way out it stays
-    // attached to the mark until the camera passes it, without clipping.
-    const magnification = scale / rest;
-    const opacity = ease(time, 535, 955) * (1 - ease(magnification, 1.12, 1.76));
-    wordmark(ctx, w, centerY + font * 2.075 * magnification,
-      font * magnification, focus, opacity, dark);
+    // Let the name rise into place on its own curve while the bird pulls
+    // back. Once settled, the two leave as a single, centred lockup.
+    const zoom = push ? scale / rest : 1;
+    const baseline = push ? centerY + font * 2.075 * zoom
+      : centerY + font * (2.075 + .72 * (scale / rest - 1) + .12 * (1 - focus));
+    const opacity = settle(time, 600, 980) * (1 - settle(zoom, 1.04, 1.69));
+    wordmark(ctx, w, baseline, font * zoom * (.965 + .035 * focus), focus, opacity, dark);
 
     ctx.save();
     ctx.translate(w / 2, centerY);
