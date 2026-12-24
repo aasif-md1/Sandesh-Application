@@ -168,6 +168,25 @@ const announce = (io, room) => io.to('room:' + room.id).emit('room:members', {
 
 const invites = limit(30);
 const perUser = limit(15, { keyGenerator: req => req.uid });
+// A one-member DM has no invitation, administrator or join/leave path. Derive
+// both the owner and the unique index key exclusively from the session.
+api.post('/dm/self', perUser, wrap(async (req, res) => {
+  const dmKey = 'self:' + req.uid;
+  let room = await Room.findOne({ dmKey });
+  if (!room) {
+    try { room = await Room.create({ type: 'dm', dmKey, members: [req.uid] }); }
+    catch (err) {
+      if (err.code !== 11000) throw err;
+      room = await Room.findOne({ dmKey });
+    }
+  }
+  if (room?.type !== 'dm' || room.members.length !== 1 || String(room.members[0]) !== req.uid)
+    return bad(res, 'Could not open your personal chat.', 409);
+  const io = req.app.get('io');
+  joinSockets(io, [req.uid], room.id);
+  res.json(await shape(await Room.findById(room.id).populate('members', PUB), req.uid));
+}));
+
 api.post('/dm/connect', invites, perUser, wrap(async (req, res) => {
   const username = clean(req.body?.username).toLowerCase().replace(/^@/, '');
   const code = clean(req.body?.code).replace(/^#/, '');

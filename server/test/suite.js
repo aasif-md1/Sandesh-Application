@@ -697,6 +697,46 @@ export function runChatTests(mongo) {
       assert.ok((await send(a, 'message:send', stale)).error);
     });
 
+    await t.test('Message yourself is private, unique, encrypted and restorable on linked devices', async () => {
+      const open = () => request('/dm/self', chris, {});
+      const [first, second] = await Promise.all([open(), open()]);
+      assert.equal(first.status, 200);
+      const notes = first.result;
+      assert.equal(notes._id, second.result._id);
+      assert.equal(notes.type, 'dm');
+      assert.deepEqual(notes.members.map(m => m._id), [chris._id]);
+      assert.equal(notes.code, undefined);
+      const path = '/rooms/' + notes._id + '/messages';
+      assert.equal((await request('/rooms', alice)).result.some(r => r._id === notes._id), false);
+      assert.equal((await request('/rooms/join', alice, { id: notes._id })).status, 404);
+      const device = transports.get(chris);
+      const { s } = await connect(chris);
+      async function save(text) {
+        const packet = await encryptFor(chris, notes, { text });
+        assert.ok(!JSON.stringify(packet).includes(text));
+        const result = await send(s, 'message:send', packet);
+        assert.ok(result.ok, result.error);
+        await device.receive();
+        return packet.messageId;
+      }
+      const get = async id => (await request(path, chris)).result.find(row => row._id === id);
+      const id = await save('Personal train booking');
+      assert.equal((await get(id)).ciphertext, undefined);
+      assert.equal((await device.open(await get(id))).text, 'Personal train booking');
+      const identity = keys.get(chris._id);
+      const backup = await createBackup(identity, device);
+      const linked = await link(chris);
+      await restoreBackup(identity, linked, new Blob([backup.data]));
+      assert.equal((await linked.open(await get(id))).text, 'Personal train booking');
+      const next = await save('Pick up tea on the way');
+      await linked.receive();
+      const row = await get(next);
+      assert.equal(row.ciphertext, undefined);
+      assert.equal((await linked.open(row)).text, 'Pick up tea on the way');
+      assert.equal((await open()).result.unread, 0);
+      s.disconnect();
+    });
+
     await t.test('Gmail OTP binds a browser, enforces attempts and rejects expired or superseded codes', async () => {
       const login = email => ({ mode: 'login', email });
       assert.equal((await request('/auth/otp/send', null, login('user@other.org'))).status, 400);
