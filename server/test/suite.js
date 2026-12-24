@@ -658,7 +658,12 @@ export function runChatTests(mongo) {
       const [row] = await inbound;
       assert.equal(row.createdAt,ack.createdAt);
       const sender = transports.get(bob);
-      await sender.removeHere(dm._id,packet.messageId,packet.ratchet.proof);
+      const extra=await encryptFor(bob,dm,{text:'second item'});
+      const both = [{_id:packet.messageId,localProof:packet.ratchet.proof},{_id:extra.messageId,localProof:extra.ratchet.proof}];
+      await assert.rejects(sender.removeHere(dm._id,[both[0],{...both[1],localProof:'wrong'}]));
+      assert.equal((await sender.open(row)).text,text);
+      await sender.removeHere(dm._id,both);
+      assert.ok((await sender.organizer())[dm._id].removed.includes(extra.messageId));
       assert.equal((await sender.open(row)).removedHere,true);
       assert.equal((await readAs(alice,row)).text,text);
     });

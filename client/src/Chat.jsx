@@ -7,6 +7,8 @@ import HistoryDialog from './HistoryDialog.jsx';
 import { useDriveBackup } from './DriveBackup.jsx';
 import { createTransport } from './ratchet.js';
 import { openArchive, unseal } from './crypto.js';
+import { useMessageSelection, PickMark } from './Selection.jsx';
+import { forwardedContent, starBatch } from './selection.js';
 import { ChatAccess } from './ChatAccess.jsx';
 import { arrivals, queueForRoom, visibleHistory } from './chatFlow.js';
 import './chatFlow.css';
@@ -225,11 +227,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   };
   const removeHere = async (id,m) => {
     try {
-      const data = await transport.removeHere(id,m._id,m.localProof);
+      const data = await transport.removeHere(id,Array.isArray(m) ? m : [m]);
       ref.current.prefs = data;
       setPrefs(data);
       channel.current?.postMessage('refresh');
       notify('Deleted on this device');
+      return true;
     } catch { notify('Could not delete this message on this device.'); }
   };
   useLayoutEffect(() => {
@@ -456,20 +459,21 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     });
   };
 
-  const transmit = async (id, media, first, original, quoted, key) => {
+  const transmit = async (id, media, first, original, quoted, key, copy) => {
     if (media && ref.current.active !== id) return false;
     if (!socket.connected) return notify('Waiting for a connection. Your draft is kept while this screen is open.');
     if (pending.current.has(id)) return;
-    if (!key && queues.current.has(id)) return notify('Finish sending text before adding an attachment.');
+    if (!key && !copy && queues.current.has(id)) return notify('Finish sending text before adding an attachment.');
     const draft = media || original;
     const text = draft?.text?.trim() || '';
     if (!text && !draft?.image && !draft?.voice) return;
     pending.current.add(id);
-    if (draft.voice) setOutgoingVoice(v => ({ ...v, [id]: draft.voice }));
+    if (!copy && draft.voice) setOutgoingVoice(v => ({ ...v, [id]: draft.voice }));
     if (!key) setSending(v => ({ ...v, [id]: true }));
     try {
-      const room = ref.current.rooms.find(r => r._id === id);
+      const room = ref.current.rooms.find(r => r._id === id) || copy?.room;
       const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: first ? quoted?._id : null });
+      if (copy && !copy.valid()) return false;
       if (key) updatePending(key,{id:packet.messageId});
       if (!alive.current || !socket.connected || socket.auth?.uid !== identity.uid || (media && ref.current.active !== id)) return notify('Connection changed. Your draft was kept.');
       const response = await socket.timeout(20000).emitWithAck('message:send', packet);
@@ -492,7 +496,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         });
       }
       drive.schedule();
-      if (!key) setDrafts(all => {
+      if (!key && !copy) setDrafts(all => {
         const current = all[id];
         if (!current) return all;
         const remaining = current === original ? {} : {...current};
@@ -500,19 +504,46 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         if (current.image === draft.image) delete remaining.image;
         return {...all,[id]:remaining};
       });
-      if (!key && ref.current.active === id && first) setReply(current => current === quoted ? null : current);
+      if (!key && !copy && ref.current.active === id && first) setReply(current => current === quoted ? null : current);
       return true;
     } catch (e) {
       notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
     } finally {
       pending.current.delete(id);
-      if (draft.voice) setOutgoingVoice(v => ({...v, [id]:null}));
+      if (!copy && draft.voice) setOutgoingVoice(v => ({...v, [id]:null}));
       if (!key) setSending(v => ({ ...v, [id]: false }));
+    }
+  };
+
+  const batch = {
+    picker: {rooms:rooms.filter(r => !prefs[r._id]?.locked),getView:r=>view(r,me),drafts,sending},
+    remove:rows => removeHere(active,rows),
+    star:async (ids,remove) => {
+      if (!await savePrefs(data=>starBatch(data,active,ids,remove))) return false;
+      notify(remove ? 'Stars removed' : 'Saved to starred messages');
+      return true;
+    },
+    erase:async m => {
+      if (!alive.current || !socket.connected || socket.auth?.uid !== me._id ||
+          m.sender._id !== me._id || ref.current.active !== active) return false;
+      const ack = await socket.timeout(15000).emitWithAck('message:delete',{messageId:m._id});
+      return !!ack?.ok;
+    },
+    forward:(m,room,stillSelected) => {
+      const valid = () => alive.current && stillSelected() && socket.connected &&
+        socket.auth?.uid === me._id && ref.current.active === active &&
+        !ref.current.prefs[room._id]?.locked && !tombstones.current.has(m._id) &&
+        !ref.current.prefs[active]?.removed?.includes(m._id);
+      return queueForRoom(queues.current,room._id,()=>{
+        if (!valid()) return false;
+        return transmit(room._id,null,false,forwardedContent(m),null,null,{room,valid});
+      });
     }
   };
 
   useEffect(() => {
     let alive = true, busy = false, waiting = false, retry, reconnect, failures = 0;
+    let deletionRefresh;
     const running = () => alive && socket.connected && socket.auth?.uid === identity.uid;
     const schedule = (delay = 80) => {
       if (!running()) return;
@@ -667,7 +698,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           })
         });
         if (last) setRooms(rs => rs.map(r => r._id === roomId ? { ...r, last } : r));
-        loadRooms();
+        clearTimeout(deletionRefresh);
+        deletionRefresh = setTimeout(loadRooms,180);
       },
       typing: ({ roomId, uid, on: o }) => {
         setTyping(t => {
@@ -724,6 +756,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       alive = false;
       clearTimeout(retry);
       clearTimeout(reconnect);
+      clearTimeout(deletionRefresh);
       stopMonitor?.();
       controller.current?.dispose();
       document.removeEventListener('visibilitychange', visible);
@@ -999,6 +1032,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
                 if (!document.hidden) markRead(active);
               }
             }}
+            batch={{...batch,picker:{...batch.picker,selfButton:!personalChat ? selfButton : null}}}
             onRemove={m => removeHere(active,m)}
             openingUnread={openingUnread}
             hasMore={more[room._id]}
@@ -1039,7 +1073,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         )}
       </main>
 
-      {gate && <ChatAccess key={gate.id} identity={identity} close={() => setGate(null)} gate={gate}
+      {gate && <ChatAccess key={gate.id} legacy={Object.values(prefs).some(p=>p.locked)} identity={identity} close={() => setGate(null)} gate={gate}
         confirm={async () => {
           setGate(null);
           if (gate.mode === 'open') return open(gate.id,true);
@@ -1119,7 +1153,7 @@ function Pane({
   draft,
   updateDraft,
   sending,
-  outgoingVoice, outbox, discardPending, onAway, onRemove,
+  batch, outgoingVoice, outbox, discardPending, onAway, onRemove,
   onSend,
   names,
   online,
@@ -1366,6 +1400,14 @@ function Pane({
   const waiting = room.members.some(m => !m.publicKey);
   const byId = useMemo(() => new Map(msgs?.map(m => [m._id, m])), [msgs]);
 
+  const pick = useMessageSelection({msgs,stars,me,self:v.self,notify,reply:chooseReply,batch,
+    start:() => {
+      ta.current?.blur();
+      setEmoji(false);
+      setActionId(null);
+      closeFind();
+    }
+  });
   // Keep heavy rich text, date formatting and media out of the typing path.
   const bubbles = useMemo(() => msgs?.map((m, i) => {
     const d = new Date(m.createdAt);
@@ -1378,6 +1420,9 @@ function Pane({
     const available = !m.deleted && !m.inaccessible;
     const stage = mine && available ? (v.self ? 'saved' : m.receipt || 'sent') : null;
     const options = () => setActionId(m._id);
+    const toggle = () => pick.toggle(m._id);
+    const checked = pick.ids.has(m._id);
+    const selecting = pick.active && available;
     return (
       <div key={m._id} data-message={m._id} className={selected === m._id ? "mwrap match" : "mwrap"}>
         {newDay && (
@@ -1386,7 +1431,22 @@ function Pane({
           </div>
         )}
         {boundary === m._id && <div className="unread-divider"><span>New messages</span></div>}
-        <div className={`row ${mine ? 'mine' : ''} ${first ? 'first' : ''}`}>
+        <div className={`row ${mine ? 'mine' : ''} ${first ? 'first' : ''}${selecting ? ' picking' : ''}`}
+          {...(selecting ? {
+            role:'checkbox', 'aria-checked':checked, tabIndex:0,
+            'aria-label':m.sender.name+' · '+preview(m).slice(0,90),
+            onTouchStart:e=>{ e.currentTarget.querySelector('.bub').suppressClick = false; },
+            onContextMenu:e=>e.preventDefault(),
+            onClickCapture:e=>{
+              e.preventDefault();
+              e.stopPropagation();
+              const bubble=e.currentTarget.querySelector('.bub');
+              if (bubble.suppressClick) { bubble.suppressClick=false; return; }
+              toggle();
+            },
+            onKeyDown:e=>{if (e.key===' ' || e.key==='Enter') {e.preventDefault();toggle();}}
+          } : {})}>
+          {selecting && <PickMark checked={checked}/>}
           {isGroup && !mine && (
             <span className="avslot">
               {first && (
@@ -1399,9 +1459,9 @@ function Pane({
               )}
             </span>
           )}
-          <div className="bub" data-actions={available || undefined}
+          <div className="bub" inert={selecting ? '' : undefined} data-actions={available || undefined}
             data-confirm-view={available && !mine && m.canConfirmView ? m._id : undefined}
-            {...(available ? messageGesture(options, settings.swipeReply && !recording ? () => chooseReply(m) : null) : {})}>
+            {...(available && !selecting ? messageGesture(options, settings.swipeReply && !recording ? () => chooseReply(m) : null, recording ? options : toggle) : {})}>
             {available && settings.swipeReply && <span className="swipe-cue" aria-hidden="true"><CornerUpLeft size={18}/></span>}
             {isGroup && !mine && first && (
               <b className="who">
@@ -1449,16 +1509,16 @@ function Pane({
               </button> : format(d, 'HH:mm')}
             </time>
           </div>
-          {!android && available && <button className="msg-more" aria-label="Message options"
+          {!android && !selecting && available && <button className="msg-more" aria-label="Message options"
             onClick={() => setActionId(m._id)}><Ellipsis size={17} /></button>}
         </div>
       </div>
     );
-  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording]);
+  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording,pick.ids,pick.active]);
 
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
-    off: !!(v.self || me.hideActivity || covered || reconnecting || library || action || photos || camera || gallery) });
+    off: !!(v.self || me.hideActivity || covered || pick.active || reconnecting || library || action || photos || camera || gallery) });
   const erase = () => {
     setActionId(null);
     if (!socket.connected) return notify('Reconnect before deleting.');
@@ -1476,7 +1536,8 @@ function Pane({
         browse={() => imgInputRef.current?.click()}
         onPhoto={images => { setCamera(false); setGallery(false); setPhotos(images); }}/>}
 
-      {action && !action.deleted && <MessageOptions message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
+      {pick.overlay}
+      {action && !action.deleted && <MessageOptions select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
         removeHere={() => {
           setActionId(null);
@@ -1487,7 +1548,7 @@ function Pane({
         onStar={() => { onStar(actionId); setActionId(null); }} />}
       {library && <Library rows={msgs || []} stars={stars} close={() => setLibrary(false)} jump={jump}
         viewImage={src => { setLibrary(false); onZoomImage(src); }} more={hasMore} loadMore={older} paging={paging} />}
-      <header className="chead">
+      <header className="chead">{pick.header || <>
         <button className="ib back" onClick={onBack} aria-label="Back">
           <ArrowLeft size={21} strokeWidth={1.6} />
         </button>
@@ -1507,9 +1568,9 @@ function Pane({
         <button className="ib" onClick={onInfo} aria-expanded={showingInfo} aria-label="Chat info">
           <Info size={21} strokeWidth={1.6} />
         </button>
-      </header>
+      </>}</header>
 
-      <button className={'encryption-note' + (waiting ? ' waiting' : '')} onClick={onInfo}>
+      <button disabled={pick.active} className={'encryption-note' + (waiting ? ' waiting' : '')} onClick={onInfo}>
         <Lock size={13} />
         {waiting ? 'Sending paused until all members set up encryption.'
           : room.type === 'public' ? 'End-to-end encrypted · Anyone can join this public room'
@@ -1533,7 +1594,7 @@ function Pane({
         className="msgs wall-surface" style={background}
         ref={box}
         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-        onDrop={e => { e.preventDefault(); attach(Array.from(e.dataTransfer.files)); }}
+        onDrop={e => { e.preventDefault(); if (!pick.active) attach(Array.from(e.dataTransfer.files)); }}
         onScroll={trackPosition}
         aria-live="polite"
       >
@@ -1570,7 +1631,7 @@ function Pane({
       </div>
 
       {/* Composer Footer */}
-      <footer className="composer">
+      <footer className="composer">{pick.footer || <>
         {away && <button className={'latest' + (unseen ? ' with-count' : '')} aria-label={unseen ? unseen+' new messages. Jump to latest' : 'Jump to latest'}
           onMouseDown={e => e.preventDefault()} onClick={() => {
             closeFind();
@@ -1709,7 +1770,7 @@ function Pane({
             {sending || preparing ? <Loader2 className="spin" size={20} /> : <SendHorizontal size={20} strokeWidth={1.8} />}
           </button>}
         </div>
-      </footer>
+      </>}</footer>
     </>
   );
 }
@@ -1740,7 +1801,7 @@ function RoomInfo({ locked, toggleLock, onWallpaper, wallpaper, inherited, muted
       <section className="panel-section">
         <h3>Chat settings</h3>
         <button className="panel-link" onClick={toggleLock}><Lock size={19}/>
-          <span><b>{locked ? 'Remove chat lock' : 'Lock chat'}</b><small>Use your Sandesh password on this device</small></span>
+          <span><b>{locked ? 'Remove chat lock' : 'Lock chat'}</b><small>Use your separate chat PIN on this device</small></span>
         </button>
         <WallpaperLink value={wallpaper} inherited={inherited} onClick={onWallpaper} />
         {!v.self && <button className="panel-link" role="switch" aria-label="Mute notifications" aria-checked={muted} onClick={toggleMute}>

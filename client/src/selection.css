@@ -1,0 +1,36 @@
+.pick-head,.pick-footer,.pick-destination { display:flex; align-items:center; gap:6px; width:100%; }
+.pick-head { min-height:42px; color:var(--ink); }
+.pick-head strong { flex:1; font-size:16px; font-weight:650; white-space:nowrap; }
+.pick-head strong span { display:inline-block; font-variant-numeric:tabular-nums; }
+.pick-head .ib { color:inherit; width:40px; height:40px; }
+.pick-head svg,.pick-footer button svg { width:20px; height:20px; }
+.pick-footer { gap:10px; min-height:48px; max-width:500px; margin:auto; }
+.pick-footer button,.pick-footer span { display:flex; flex:1; align-items:center; justify-content:center; gap:8px; min-height:46px; font-weight:650; border-radius:24px; font-size:15px; }
+.pick-footer span { flex:2; color:var(--ink); font-size:14px; }
+.pick-footer button { background:var(--panel2); color:#b53042; }
+[data-theme=dark] .pick-footer button { color:#ffb3bd; }
+.pick-footer button.pick-forward { background:var(--ink); color:var(--panel); }
+.pick-destination { gap:12px; text-align:left; padding:9px 0 14px; color:var(--tx); }
+.pick-destination b { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pick-destination > span:last-child { color:var(--ink); font-weight:650; font-size:13px; }
+.pick-preview { background:var(--panel2); padding:4px 13px; max-height:min(25dvh,200px); overflow:auto; border-radius:15px; }
+.pick-preview > div { font-size:14px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; padding:9px 0; }
+.pick-preview > div + div { border-top:1px solid var(--line); }
+.pick-preview + p svg { vertical-align:-2px; }
+.pick-confirm { margin-top:13px; }
+.row.picking { position:relative; cursor:pointer; isolation:isolate; padding-left:29px; user-select:none; -webkit-user-select:none; touch-action:pan-y pinch-zoom; }
+.row.picking::before { content:""; position:absolute; inset:-2px -8px; border-radius:13px; z-index:-1; }
+.row.picking[aria-checked=true]::before { background:color-mix(in srgb,var(--a1) 16%, transparent); }
+.row.picking[aria-checked=true] .bub { box-shadow:0 0 0 1.5px var(--ink); }
+.pick-mark { pointer-events:none; position:absolute; top:50%; translate:0 -50%; left:2px;
+ display:grid; place-items:center; border-radius:50%; background:var(--panel); width:19px; height:19px; border:1.5px solid color-mix(in srgb,var(--mu) 50%,var(--panel)); }
+[aria-checked=true] > .pick-mark { background:var(--ink); border-color:var(--ink); color:var(--panel); }
+.row.picking .bub { max-width:min(94%,640px); }
+.row.picking:has(.avslot) .bub { max-width:calc(100% - 37px); }
+@media(prefers-reduced-motion:no-preference) {
+  .pick-head,.pick-footer,.pick-preview,.pick-mark { animation:arrive .2s ease-out; }
+  .pick-head strong span,.pick-mark svg { animation:pick-check .26s cubic-bezier(.2,1.4,.4,1); }
+  .pick-mark,.row.picking::before { transition:background .15s ease-out,border-color .15s; }
+  .pick-footer button:active,.pick-head button:active { scale:.94; }
+  @keyframes pick-check { from { scale:.53; opacity:.2; } }
+}

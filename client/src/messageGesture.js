@@ -1,6 +1,6 @@
 // One gesture owns the bubble until touchend. Long-press must not trigger the
 // synthetic click of a photo or quote when the user releases their finger.
-export function messageGesture(options, reply) {
+export function messageGesture(options, reply, select = options) {
   function reset(node) {
     clearTimeout(node.pressTimer);
     delete node.swipeStart;
@@ -22,7 +22,7 @@ export function messageGesture(options, reply) {
         if (!node.isConnected || !node.hasAttribute('data-actions') || document.hidden ||
             document.querySelector('[role="dialog"]')) return;
         node.suppressClick = true;
-        options();
+        select();
       }, 460);
     },
     onTouchMove(e) {
@@ -68,7 +68,12 @@ export function messageGesture(options, reply) {
       if (e.target.closest('a,input,audio') || window.getSelection()?.toString()) return;
       e.preventDefault();
       reset(e.currentTarget);
-      if (!e.currentTarget.suppressClick) options();
+      if (!e.currentTarget.suppressClick) {
+        if (e.pointerType === 'touch' || e.nativeEvent?.sourceCapabilities?.firesTouchEvents) {
+          e.currentTarget.suppressClick = true;
+          select();
+        } else options();
+      }
     }
   };
 }

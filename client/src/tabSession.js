@@ -11,6 +11,10 @@ const activity = 'sandesh:activity:v2';
 const lockKey = 'sandesh:lock:v2';
 const preference = 'sandesh:remember-browser';
 let generation = 0;
+let pinRelock = false;
+// An in-page lock is different from a restored browser tab. Never persist
+// this exception to the shared-computer setting.
+export function allowPinRelock() { pinRelock = true; }
 
 // Only a preference, an idle timestamp and a lock revision go in localStorage.
 // The sealed ticket lives in IndexedDB or, for a shared computer, in this tab.
@@ -31,6 +35,7 @@ function revision() {
 
 function discardLocal() {
   generation++;
+  pinRelock = false;
   try {
     window.sessionStorage.removeItem(ticket);
     window.sessionStorage.removeItem('sandesh:tab:v1');
@@ -94,7 +99,10 @@ export async function saveUnlock(guard, value) {
 
 export async function readUnlock(guard) {
   const persistent = remembersBrowser() && guard.version !== null;
-  if (!persistent && window.performance.getEntriesByType?.('navigation')[0]?.type !== 'reload') {
+  const samePage = pinRelock;
+  pinRelock = false;
+  if (!persistent && !samePage &&
+      window.performance.getEntriesByType?.('navigation')[0]?.type !== 'reload') {
     // A browser can restore sessionStorage when reopening a closed tab.
     window.sessionStorage.removeItem(ticket);
     return null;

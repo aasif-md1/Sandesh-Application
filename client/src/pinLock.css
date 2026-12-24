@@ -1,0 +1,25 @@
+.pin-boot { min-height:100dvh; padding:24px; overflow:auto; justify-content:safe center; }
+.pin-boot h2 { margin:5px 0 12px; color:var(--tx); }
+.pin-boot .pin-form { margin-inline:auto; width:min(330px,100%); }
+.pin-form { text-align:left; gap:13px; }
+.pin-form .pin-digits { letter-spacing:.65em; padding-left:1.4em; text-align:center; font-size:20px; min-height:49px; }
+.pin-form small,.pin-actions { color:var(--mu); font-size:13px; line-height:1.45; }
+.pin-form small[role=alert] { color:#c13a49; }
+[data-theme=dark] .pin-form small[role=alert] { color:#ffb6b6; }
+.pin-actions { display:flex; flex-wrap:wrap; justify-content:space-between; gap:5px; }
+.pin-actions button { color:var(--ink); font-weight:650; font-size:14px; min-height:44px; }
+.pin-boot { align-content:safe center; }
+.pin-boot .pin-form { min-width:min(300px,82vw); }
+@media (max-height:550px) {
+  .modal:has(.pin-form) { padding:10px 15px; gap:8px; max-height:97dvh; }
+  .modal:has(.pin-form) .tool-note { display:none; }
+  .modal:has(.pin-form) header { min-height:30px; }
+  .modal:has(.pin-form) h3 { font-size:19px; }
+  .modal:has(.pin-form) .pin-form { gap:8px; }
+  .pin-form .lbl { gap:4px; }
+  .pin-form .inp.pin-digits { padding-block:6px; min-height:42px; height:42px; }
+  .pin-form .cta { min-height:43px; }
+  .pin-form small { font-size:12px; line-height:1.35; }
+  .pin-boot { gap:8px; padding:12px 20px; }
+  .pin-boot h2 { font-size:20px; margin-bottom:4px; }
+}

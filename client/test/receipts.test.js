@@ -1,3 +1,4 @@
+import {pickedMessages,forwardedContent,runSelection,canEraseAll,starBatch,togglePicked} from '../src/selection.js';
 import {arrivals, queueForRoom, visibleHistory} from '../src/chatFlow.js';
 import {selectChats} from '../src/inbox.js';
 import {lockDelay} from '../src/tabSession.js';
@@ -259,4 +260,31 @@ test('message queue preserves send order with independent progress across chats'
 });
 test('immediate and configurable app locks preserve legacy 5 minute policy', () => {
   assert.deepEqual(['immediate',1,3,5,true].map(lockDelay),[0,60000,180000,300000,300000]);
+});
+
+test('mixed selection keeps chat order, excludes deleted content and strips original identities',()=>{
+  const rows = ['me','friend','me'].map((_id,i)=>({_id:String(i),sender:{_id},text:'sample '+i,replyTo:'old'}));
+  const selected = pickedMessages(rows,new Set(['2','0','1']));
+  assert.deepEqual(selected,rows);
+  assert.equal(canEraseAll(rows,'me'),false);
+  assert.equal(canEraseAll(pickedMessages(rows,new Set(['2','0'])),'me'),true);
+  const quote = {...rows[0],text:'',voice:{seconds:3},localProof:'private'};
+  assert.deepEqual(forwardedContent(quote),{text:'',image:null,voice:quote.voice});
+  assert.deepEqual(pickedMessages([{...quote,deleted:true}],new Set(['0'])),[]);
+  assert.equal(togglePicked(new Set(['0']),'0').size,0);
+});
+test('bulk stars preserve existing stars and ignore local tombstones',()=>{
+  const data={r:{stars:['a'],removed:['c'],muted:true}};
+  starBatch(data,'r',['a','b','c'],false);
+  assert.deepEqual(data.r.stars,['a','b']);
+  starBatch(data,'r',['a','b'],true);
+  assert.deepEqual(data.r,{removed:['c'],muted:true});
+});
+test('uncertain forward and stop never send later messages or repeat successes',async()=>{
+  const sent=[],completed=[];
+  const count=await runSelection([1,2,3],async id=>{sent.push(id);if(id===2) throw Error();return true;},id=>completed.push(id),()=>true);
+  assert.equal(count,1);
+  assert.deepEqual(sent,[1,2]);
+  assert.deepEqual(completed,[1]);
+  assert.equal(await runSelection([1,2,3],async()=>true,()=>{},id=>id!==2),1);
 });

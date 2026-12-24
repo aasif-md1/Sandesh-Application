@@ -1,38 +1,20 @@
-import {useState, useRef, useEffect} from 'react';
-import {Modal} from './ui.jsx';
-import {confirmDevicePassword} from './vault.js';
-import {LockKeyhole} from 'lucide-react';
+import {useState, useEffect} from 'react';
+import {PinDialog} from './PinLock.jsx';
+import {hasPin} from './devicePins.js';
 
-export function ChatAccess({gate, identity, close, confirm}) {
-  const [busy,setBusy] = useState(false);
-  const [error,setError] = useState('');
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const title = {open:'Unlock chat', lock:'Lock chat', remove:'Remove chat lock'}[gate.mode];
-  return <Modal title={title} onClose={close}>
-    <form className="stack chat-access" onSubmit={async event => {
-      event.preventDefault();
-      if (busy) return;
-      const input = event.currentTarget.elements.password;
-      setBusy(true);
-      try {
-        await confirmDevicePassword(identity,input.value);
-        input.value = '';
-        if (alive.current && !document.hidden) await confirm();
-      } catch {
-        input.value = '';
-        setError('Check your Sandesh password for this device and try again.');
-        input.focus();
-      } finally { if (alive.current) setBusy(false); }
-    }}>
-      <p className="tool-note"><LockKeyhole size={18}/> {gate.mode === 'remove'
-        ? 'Anyone using Sandesh on this device will be able to open this chat.'
-        : 'Previews stay hidden on this device. The chat locks again when you leave it or switch apps.'}</p>
-      <label className="lbl">Sandesh password
-        <input className="inp" type="password" name="password" autoFocus required autoComplete="off" maxLength={256}/>
-      </label>
-      {error && <small role="alert">{error}</small>}
-      <button disabled={busy} className="cta">{busy ? 'Checking…' : title}</button>
-    </form>
-  </Modal>;
+export function ChatAccess({gate, identity, close, confirm, legacy}) {
+  const [mode,setMode] = useState(null);
+  useEffect(()=>{
+    let alive=true;
+    hasPin(identity.uid,'chat').then(exists=>{
+      if (alive) setMode(exists?'verify':'setup');
+    }).catch(()=>{ if (alive) setMode('error'); });
+    return ()=>{alive=false;};
+  },[identity.uid]);
+  if (!mode) return null;
+  if (mode==='error') return <button className="toast" onClick={close}>Chat lock unavailable. Tap to close.</button>;
+  return <PinDialog uid={identity.uid} kind="chat" mode={mode}
+    legacyIdentity={mode==='setup' && legacy ? identity : null}
+    action={{open:'Unlock chat',lock:'Lock chat',remove:'Remove chat lock'}[gate.mode]}
+    close={close} done={confirm}/>;
 }

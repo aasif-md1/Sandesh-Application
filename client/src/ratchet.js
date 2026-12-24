@@ -426,23 +426,27 @@ export function createTransport(identity, pin, request, store = browserStore) {
 
   // Keep only the authenticated binding so a concurrent delivery can still
   // finish its acknowledgement without bringing the message back.
-  function removeHere(room, id, proof) {
+  function removeHere(room, input, singleProof) {
+    const rows = Array.isArray(input) ? input : [{_id:input,localProof:singleProof}];
     return lock(async () => {
       const { historyKey } = await store.get(scope);
       const key = scope + ':organizer';
       const previous = await store.get(key);
       const data = previous ? await unpack(historyKey, key, previous) : {};
       const flags = data[room] ||= {};
-      flags.removed = [...new Set([...(flags.removed || []), id])];
-      flags.stars = flags.stars?.filter(star => star !== id);
-      const entries = [[key, await pack(historyKey, key, data)],
-        [snippet(id), await pack(historyKey, [snippet(id), room], '')]];
-      const saved = await store.get(history(id));
-      if (saved) {
+      const ids = new Set(rows.map(m=>m._id));
+      flags.removed = [...new Set([...(flags.removed || []), ...ids])];
+      flags.stars = flags.stars?.filter(star => !ids.has(star));
+      const entries = [[key, await pack(historyKey, key, data)]];
+      for (const {_id:id,localProof:proof} of rows) {
+        entries.push([snippet(id), await pack(historyKey, [snippet(id), room], '')]);
+        const saved = await store.get(history(id));
+        if (!saved) continue;
         const context = [history(id), proof];
         const { binding } = await unpack(historyKey, context, saved);
         entries.push([history(id), await pack(historyKey, context, {binding, removedHere:true})]);
       }
+      // A single IndexedDB transaction covers the entire selection.
       await store.setMany(entries);
       return data;
     });

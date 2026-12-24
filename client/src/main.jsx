@@ -1,10 +1,11 @@
+import { dropPinKey, broadcastLock, listenPinLock } from './devicePins.js';
 import { syncPhoneAlerts } from './mobile.js';
 import { Component, useEffect, useState, lazy, Suspense, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, identify, socket, errMsg, startupRead } from './api.js';
 import { useSettings } from './settings.js';
 import Auth, { AuthShell } from './Auth.jsx';
-import { clearTab, lastActivity, touchTab, lockDelay, listenForLock, resumeGuard } from './tabSession.js';
+import { allowPinRelock, clearTab, lastActivity, touchTab, lockDelay, listenForLock, resumeGuard } from './tabSession.js';
 import { del } from 'idb-keyval';
 import { Logo } from './ui.jsx';
 import '@fontsource-variable/dm-sans';
@@ -14,6 +15,8 @@ import './messaging.css';
 import './mobile.css';
 import Launch from './Launch.jsx';
 
+const AppGate = lazy(() => import('./PinLock.jsx').then(m=>({default:m.AppGate})));
+const UpgradeLock = lazy(() => import('./PinLock.jsx').then(m=>({default:m.UpgradeLock})));
 const Encryption = lazy(() => import('./Encryption.jsx'));
 const DriveCheck = lazy(() => import('./DriveCheck.jsx'));
 const Chat = lazy(() => import('./Chat.jsx'));
@@ -26,6 +29,7 @@ function App() {
   const [error, setError] = useState('');
   const [settings, setSettings] = useSettings();
   const initialPassword = useRef();
+  const [gateVersion,setGateVersion] = useState(0);
   const policy = settings.autoLock && (settings.lockMinutes ?? 5);
   const previousAutoLock = useRef(policy);
   const session = useRef(null);
@@ -35,6 +39,7 @@ function App() {
   };
   const enter = (user, password, restoring = false) => {
     if (!restoring || !user) syncPhoneAlerts(null);
+    dropPinKey();
     if (!restoring) clearTab(true);
     session.current = resumeGuard();
     if (user) setForgot(false);
@@ -50,11 +55,23 @@ function App() {
     setIdentity(null);
   };
   const lock = () => {
-    clearTab();
-    session.current = resumeGuard();
+    allowPinRelock();
     closeChats();
+    try { broadcastLock(me._id); } catch { clearTab(); }
+    session.current = resumeGuard();
+    setGateVersion(v=>v+1);
   };
+  useEffect(()=> {
+    if (!me) return;
+    return listenPinLock(me._id,()=>{
+      allowPinRelock();
+      closeChats();
+      setGateVersion(v=>v+1);
+    });
+  },[me?._id]);
   useEffect(() => listenForLock(sessionChanged => {
+    dropPinKey();
+    setGateVersion(v=>v+1);
     closeChats();
     // Never request a different account's encryption record under a stale user ID.
     if (sessionChanged) {
@@ -63,7 +80,7 @@ function App() {
     } else session.current = resumeGuard();
   }), []);
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || !settings.pinPolicy) return;
     const previous = previousAutoLock.current;
     previousAutoLock.current = policy;
     if (!policy) return;
@@ -101,7 +118,7 @@ function App() {
       document.removeEventListener('visibilitychange', check);
       window.removeEventListener('pageshow', check);
     };
-  }, [identity, policy]);
+  }, [identity, policy, settings.pinPolicy]);
   const expire = () => {
     del('sandesh:unlock').catch(() => {});
     socket.disconnect();
@@ -157,8 +174,13 @@ function App() {
   }
   return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
     {identity?.uid === me._id
-      ? <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
-      : <Encryption key={me._id} autoLock={policy} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={openChats} logout={logout} />}
+      ? settings.autoLock && !settings.pinPolicy
+        ? <UpgradeLock uid={me._id} done={()=>setSettings({pinPolicy:true})} signOut={()=>logout()}/>
+        : <Chat key={me._id} identity={identity} me={me} setMe={setMe} settings={settings} setSettings={setSettings} onLogout={logout} onLock={lock} />
+      : <AppGate key={me._id+':'+gateVersion} uid={me._id} managed={settings.pinPolicy} signOut={()=>logout()}
+          onPolicy={enabled=>setSettings({autoLock:enabled,pinPolicy:true})}>
+        <Encryption key={me._id} autoLock={settings.pinPolicy ? false : policy} me={me} onForgot={async () => { setForgot(true); await logout(); }} initialPassword={initialPassword} onUnlock={openChats} logout={logout} />
+      </AppGate>}
   </Suspense>;
 }
 class AppBoundary extends Component {

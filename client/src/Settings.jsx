@@ -1,3 +1,4 @@
+import {LockSettings} from './PinLock.jsx';
 import { android, useAlertState, changePhoneAlerts, openAlertSettings } from './mobile.js';
 import { changeDevicePassword } from './vault.js';
 import { SettingsHome, ChatPreferences, phoneTitle } from './PhoneSettings.jsx';
@@ -387,19 +388,7 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                 }} />
               {android && !me.hideActivity && <Switch on={s.typing} set={typing => set({ typing })}
                 label="Typing indicator" hint="Let others see when you’re writing a message" />}
-              <Switch on={!!s.autoLock} set={autoLock => set({ autoLock })} label="App lock"
-                hint="Use your Sandesh password on this device. Locking clears unsent drafts." />
-              {s.autoLock && <div className="lock-delay">
-                <div role="group" aria-label="Lock delay">
-                  {['immediate',1,3,5].map(value => <button key={value}
-                    aria-pressed={s.lockMinutes === value} onClick={() => set({lockMinutes:value})}>
-                    {value === 'immediate' ? 'Immediately' : value + ' min'}
-                  </button>)}
-                </div>
-                <small>{s.lockMinutes === 'immediate' ? 'Locks when you leave Sandesh or reload.' :
-                  'Locks after ' + s.lockMinutes + (s.lockMinutes === 1 ? ' minute' : ' minutes') + ' of inactivity.'}</small>
-              </div>}
-              {onLock && <button className="cta slim" onClick={onLock}>Lock {android ? 'Sandesh' : 'this browser'} now</button>}
+              <LockSettings {...{me,s,set,onLock,notify}}/>
             </>
           )}
           {(tab === 'backup' || allAccount) && historyStorage && <HistoryStorage {...historyStorage} />}

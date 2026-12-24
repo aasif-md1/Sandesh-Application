@@ -1,3 +1,4 @@
+import {protectResume,openResume} from './devicePins.js';
 import { clearTab, lockDelay, lastActivity, readUnlock, resumeGuard, saveUnlock } from './tabSession.js';
 import { get, setMany, update, del } from 'idb-keyval';
 import { fingerprint, recoveryKey, unlockIdentity, to64, from64, hex, signature } from './crypto.js';
@@ -122,7 +123,7 @@ export async function resumeDevice(me, record, autoLock) {
   const uid = me._id;
   try {
     const guard = resumeGuard();
-    const saved = await readUnlock(guard);
+    const saved = await openResume(uid,await readUnlock(guard));
     if (!saved) return null;
     const locked = () => {
       if (!guard.current()) return true;
@@ -156,7 +157,7 @@ export async function unlockDevice(me, record, password, recovery) {
     const iv = random(12);
     const [algorithm, key] = await resumeCipher(uid, record, iv, guard.version);
     const data = await crypto.subtle.encrypt(algorithm, key, encoder.encode(code));
-    await saveUnlock(guard, { iv: to64(iv), data: to64(new Uint8Array(data)) });
+    await saveUnlock(guard, await protectResume(uid,{ iv: to64(iv), data: to64(new Uint8Array(data)),version:guard.version }));
   } catch { /* Optional browser resume must never prevent a password unlock. */ }
   if (!guard.current()) throw new Error('Browser locked during unlock');
   return identity;

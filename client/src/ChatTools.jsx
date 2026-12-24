@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { format } from 'date-fns';
 import {
   LockKeyhole, LockKeyholeOpen, Archive, ArchiveRestore, Bell, BellOff, Pin, PinOff, Mail, MailOpen, Star, StarOff,
-  Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
+  ListChecks, Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
   Image as Photo, Link2, Mic, Loader2, X
 } from 'lucide-react';
 import { Modal, Avatar, copyText } from './ui.jsx';
@@ -36,7 +36,17 @@ export function ChatOptions({ keepArchived, title, flags, unread, change, close,
   </Modal>;
 }
 
-export function MessageOptions({ message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
+export function DeleteChoices({ mine, self, close, removeHere, erase }) {
+  return <div className="delete-choices">
+      <button onClick={removeHere}><Trash2 size={19}/><span><b>Delete for me</b>
+        <small>Remove from this device. Other devices and existing backups keep their copies.</small></span></button>
+      {mine && <button className="delete-everywhere" onClick={erase}><Trash2 size={19}/><span><b>Delete for everyone</b>
+        <small>{self ? 'Remove from your linked devices.' : 'Remove from this chat for all members.'} This can’t be undone.</small></span></button>}
+      <button className="cancel-delete" autoFocus onClick={close}>Cancel</button>
+    </div>;
+}
+
+export function MessageOptions({ select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
   const [deleting,setDeleting] = useState(false);
   const stage = self ? 'saved' : message.receipt || 'sent';
   return <Modal title={deleting ? 'Delete message?' : 'Message'} onClose={close}>
@@ -47,23 +57,18 @@ export function MessageOptions({ message, self, group, mine, starred, onStar, cl
         <Receipt stage={stage} group={group}/>{receiptLabel(stage, group)}
       </div>}
     </div>
-    {deleting ? <div className="delete-choices">
-      <button onClick={removeHere}><Trash2 size={19}/><span><b>Delete for me</b>
-        <small>Remove from this device. Other devices and existing backups keep their copies.</small></span></button>
-      {mine && <button className="delete-everywhere" onClick={erase}><Trash2 size={19}/><span><b>Delete for everyone</b>
-        <small>{self ? 'Remove from your linked devices.' : 'Remove from this chat for all members.'} This can’t be undone.</small></span></button>}
-      <button className="cancel-delete" autoFocus onClick={close}>Cancel</button>
-    </div> : <div className="action-list">
+    {deleting ? <DeleteChoices {...{mine,self,close,removeHere,erase}}/> : <div className="action-list">
       <button onClick={reply}><CornerUpLeft />Reply</button>
       {message.text && <button onClick={async () => { if (await copyText(message.text, notify)) close(); }}><Copy />Copy text</button>}
       <button onClick={onStar}>{starred ? <StarOff /> : <Star />}{starred ? 'Remove star' : 'Star message'}</button>
+      {select && <button onClick={select}><ListChecks />Select messages</button>}
       <button onClick={forward}><Forward />Forward…</button>
       <button className="destructive" onClick={() => setDeleting(true)}><Trash2 />Delete</button>
     </div>}
   </Modal>;
 }
 
-export function ForwardPicker({ close, rooms, selfButton, getView, choose, drafts, sending }) {
+export function ForwardPicker({ count, close, rooms, selfButton, getView, choose, drafts, sending }) {
   const [q, setQ] = useState('');
   const query = q.trim().toLowerCase();
   const list = rooms.filter(r => {
@@ -71,18 +76,18 @@ export function ForwardPicker({ close, rooms, selfButton, getView, choose, draft
     return title.toLowerCase().includes(query) || (self && 'message yourself'.includes(query));
   });
   const offerSelf = selfButton && ('message yourself'.includes(query) || 'you'.includes(query));
-  return <Modal title="Forward to" onClose={close}>
-    <label className="search tool-search"><Search size={17} /><input autoFocus aria-label="Find destination"
+  return <Modal title={count ? `Forward ${count} ${count===1 ? "message" : "messages"} to` : "Forward to"} onClose={close}>
+    <label className="search tool-search"><Search size={17} /><input autoFocus={!count} aria-label="Find destination"
       value={q} onChange={e => setQ(e.target.value)} placeholder="Find a chat" /></label>
-    <p className="tool-note">Review the message in the new chat before sending. Finish existing drafts first.</p>
+    <p className="tool-note">{count ? 'Choose a chat to review before sending.' : 'Review the message in the new chat before sending. Finish existing drafts first.'}</p>
     {offerSelf && selfButton(choose)}
     <div className="plist">{list.map(room => {
       const { title, color, avatar, self, peer } = getView(room);
       const draft = drafts[room._id];
-      const busy = !!(draft?.text || draft?.image || draft?.voice || sending[room._id]);
+      const busy = !!(sending[room._id] || (!count && (draft?.text || draft?.image || draft?.voice)));
       return <button key={room._id} disabled={busy} onClick={() => choose(room)}>
         <Avatar name={self ? peer.name : title} color={color} avatar={avatar} size={40} />
-        <span><b>{title}</b><small>{busy ? 'Draft in progress' : self ? 'Message yourself' : room.type === 'public' ? 'Public room · anyone can join' : room.type === 'dm' ? 'Direct chat' : 'Private room'}</small></span>
+        <span><b>{title}</b><small>{busy ? (count ? 'Sending in progress' : 'Draft in progress') : self ? 'Message yourself' : room.type === 'public' ? 'Public room · anyone can join' : room.type === 'dm' ? 'Direct chat' : 'Private room'}</small></span>
         <ChevronRight className="end-icon" size={16} />
       </button>;
     })}{!offerSelf && !list.length && <p className="none">No matching chats.</p>}</div>
