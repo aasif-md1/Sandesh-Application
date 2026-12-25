@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Skeleton } from './Loading.jsx';
 import { Cloud, CloudDownload, CloudUpload } from 'lucide-react';
 import { loadGoogle, authorize, errors } from './googleDriveAuth.js';
 import { driveFiles, restoreDrive, uploadDrive } from './drive.js';
@@ -153,6 +154,7 @@ export function useDriveBackup({ identity, transport, email, started, refresh, n
 
 export default function DriveBackup({ drive }) {
   const { view: v, config, prepare, run, stop } = drive;
+  if (!v.ready) return <Skeleton count={2} label="Checking backup settings"/>;
   const consent = v.connected ? null : config;
   return <section className="stack drive-backup">
     <b><Cloud size={18} aria-hidden="true" /> Google Drive</b>

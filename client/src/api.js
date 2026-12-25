@@ -1,5 +1,4 @@
 import axios from 'axios';
-import { io } from 'socket.io-client';
 
 export const api = axios.create({ baseURL: '/api', timeout: 20000, headers: { 'X-Sandesh': '1' } });
 
@@ -17,16 +16,27 @@ export async function startupRead(path, signal) {
   }
   return api.get(path, { signal });
 }
-export const socket = io('/', {
-  autoConnect: false,
-  reconnectionDelay: 500,
-  reconnectionDelayMax: 4000,
-  ...(import.meta.env?.VITE_HOSTED === '1' && { path: '/api/live', addTrailingSlash: false, transports: ['websocket'] })
-});
-export const errMsg = e => e.response?.data?.message || 'Cannot reach Sandesh. Check your connection and try again.';
+export function errMsg(e) {
+  if (e.response?.data?.message) return e.response.data.message;
+  if (globalThis.navigator?.onLine === false) return 'You’re offline. Reconnect and try again.';
+  if (e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT') return 'The connection timed out. Please try again.';
+  if (e.response?.status === 429) return 'Too many requests. Wait a moment and try again.';
+  if (e.response?.status >= 500) return 'Sandesh is temporarily unavailable. Please try again.';
+  return 'Cannot reach Sandesh. Check your connection and try again.';
+}
+
+// Keep the transport in the signed-in bundle, but disconnect synchronously
+// on lock or logout even before React runs the chat view's cleanup.
+let live;
+export function attachLive(socket) {
+  live = socket;
+  live.auth = { uid: api.defaults.headers.common['X-Sandesh-User'] };
+  return live;
+}
+export function disconnectLive() { live?.disconnect(); }
 
 export function identify(user) {
   if (user) api.defaults.headers.common['X-Sandesh-User'] = user._id;
   else delete api.defaults.headers.common['X-Sandesh-User'];
-  socket.auth = { uid: user?._id };
+  if (live) live.auth = { uid: user?._id };
 }

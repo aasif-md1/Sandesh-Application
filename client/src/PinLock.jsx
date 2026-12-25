@@ -1,3 +1,4 @@
+import { LoadingScreen } from './Loading.jsx';
 import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import {useEffect,useRef,useState} from 'react';
 import {android,usePhoneBack} from './mobile.js';
@@ -228,11 +229,11 @@ export function AppGate({uid,children,onPolicy,signOut,managed}) {
     return ()=>{alive=false;};
   },[uid]);
   if(state==='open') return children;
+  if(state==='loading') return <LoadingScreen label="Checking app lock"/>;
   return <main className="boot pin-boot unlock-page">
     {state==='locked' ? <Unlock uid={uid} kind="app" signOut={signOut} done={()=>{
       touchTab(); onPolicy(true); setState('open');
-    }}/> : <><Logo size={56}/>{state==='error' ?
-      <p>Could not check your app lock. Reopen Sandesh.</p> : <span>Opening Sandesh…</span>}</>}
+    }}/> : <><Logo size={56}/><p role="alert">Could not check your app lock.</p><button className="cta" onClick={()=>location.reload()}>Try again</button></>}
   </main>;
 }
 

@@ -1,3 +1,4 @@
+import { LoadingScreen } from './Loading.jsx';
 import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, EyeOff, ArrowLeft } from 'lucide-react';
@@ -15,8 +16,11 @@ const ClerkEmail = lazy(() => import('./ClerkEmail.jsx'));
 const errorText = e => e instanceof EmailCodeError ? e.message : errMsg(e);
 const valid = /^[a-z0-9_]{3,20}$/;
 export function LoginStatus({ failed = false, onSignIn }) {
-  return <main className="boot" role="status"><Logo size={48}/>
-    {failed ? <>Could not load sign-in.<button className="cta" onClick={() => location.reload()}>Try again</button></> : 'Opening Sandesh…'}
+  if (!failed) return <LoadingScreen signIn label="Preparing sign-in">
+    {onSignIn && <button type="button" className="text-btn" onClick={onSignIn}>Sign in with a password</button>}
+  </LoadingScreen>;
+  return <main className="boot" role="alert"><Logo size={48}/>
+    Could not load sign-in.<button className="cta" onClick={() => location.reload()}>Try again</button>
     {onSignIn && <button type="button" className="text-btn" onClick={onSignIn}>Sign in with a password</button>}
   </main>;
 }

@@ -1,3 +1,4 @@
+import { Skeleton } from './Loading.jsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera, ChevronLeft, ChevronRight, Images, Loader2, SwitchCamera, X, Zap, ZapOff } from 'lucide-react';
@@ -68,7 +69,7 @@ function Lens({ close, onPhoto, openGallery, strip, busy }) {
     <div className="lens-view">
       <video ref={video} muted playsInline autoPlay disablePictureInPicture controls={false}
         style={{opacity:ready ? 1 : 0,transform:front?'scaleX(-1)':undefined}}/>
-      {!ready && !error && <Loader2 size={30} className="spin"/>}
+      {!ready && !error && <Skeleton kind="camera" count={1} label="Starting camera"/>}
       {error && <div className="lens-error" role="alert">{error}
         <button onClick={() => retry(i => i+1)}>Try again</button></div>}
       <div className="lens-top">
@@ -161,7 +162,7 @@ export function MediaPicker({ initialCamera, recent, close, browse, onPhoto }) {
             <p>Give Sandesh photo access to see thumbnails here, or use Browse to pick individual photos.</p>
             <button onClick={grant}>{status === 'denied' ? 'Try again' : 'Allow photo access'}</button>
           </div>}
-          {status === 'loading' && !previews.length && <p role="status">Opening gallery…</p>}
+          {status === 'loading' && !previews.length && <Skeleton kind="media" count={9} label="Opening gallery"/>}
           {status === 'unavailable' && <p>Use Browse to choose photos on this device.</p>}
           {status === 'done' && !previews.length && <p>No photos available. Take a photo or use Browse.</p>}
           <div className="gallery-grid">

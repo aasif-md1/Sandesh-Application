@@ -1,3 +1,4 @@
+import { Skeleton, LoadError } from './Loading.jsx';
 import { parseContact } from './inbox.js';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, UserRound, Hash, Lock, KeyRound, ShieldCheck, Copy, Check, Send } from 'lucide-react';
@@ -41,6 +42,9 @@ export default function NewChat({ me, selfButton, onClose, onDone, notify }) {
   const [copied, setCopied] = useState(false);
 
   // Group creation & joining
+  const [searching, setSearching] = useState(true);
+  const [discoveryError, setDiscoveryError] = useState('');
+  const [attempt, retry] = useState(0);
   const [pub, setPub] = useState([]);
   const [name, setName] = useState('');
   const [type, setType] = useState('private');
@@ -93,13 +97,17 @@ export default function NewChat({ me, selfButton, onClose, onDone, notify }) {
 
   useEffect(() => {
     if (tab !== 'join') return;
+    setSearching(true);
+    setDiscoveryError('');
     const controller = new AbortController();
     const timer = setTimeout(() => {
       api.get('/rooms/discover', { params: { q: searchPub }, signal: controller.signal })
-        .then(r => setPub(r.data)).catch(e => { if (!controller.signal.aborted) notify(errMsg(e)); });
+        .then(r => { if (!controller.signal.aborted) setPub(r.data); })
+        .catch(e => { if (!controller.signal.aborted) setDiscoveryError(errMsg(e)); })
+        .finally(()=>{ if (!controller.signal.aborted) setSearching(false); });
     }, 220);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [tab, searchPub]);
+  }, [tab, searchPub, attempt]);
 
   return (
     <Modal title="New chat" onClose={onClose}>
@@ -259,7 +267,8 @@ export default function NewChat({ me, selfButton, onClose, onDone, notify }) {
           </label>
 
           <div className="plist">
-            {pub.map((r) => (
+            {searching ? <Skeleton count={3} label="Finding public rooms"/> : discoveryError ?
+              <LoadError message={discoveryError} retry={()=>retry(n=>n+1)}/> : pub.map((r) => (
               <button
                 key={r._id} disabled={busy}
                 onClick={() => run(api.post('/rooms/join', { id: r._id }))}
@@ -273,7 +282,7 @@ export default function NewChat({ me, selfButton, onClose, onDone, notify }) {
                 </span>
               </button>
             ))}
-            {!pub.length && (
+            {!searching && !discoveryError && !pub.length && (
               <div className="none">No public rooms to join yet.</div>
             )}
           </div>

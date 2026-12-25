@@ -1,4 +1,5 @@
 import {protectResume,openResume} from './devicePins.js';
+import { api } from './api.js';
 import { clearTab, lockDelay, lastActivity, readUnlock, resumeGuard, saveUnlock } from './tabSession.js';
 import { get, setMany, update, del } from 'idb-keyval';
 import { fingerprint, recoveryKey, unlockIdentity, to64, from64, hex, signature } from './crypto.js';
@@ -106,7 +107,6 @@ async function rememberBrowser(me, record, password, code, identity) {
   const vault = await sealCode(uid, record.publicKey, code, password);
   const authorization = await signature(identity.key, ['sandesh-manage-v2', uid, record.tag,
     'browser-login', browser, [loginHash, wrappedRecovery]]);
-  const { api } = await import('./api.js');
   await api.post('/me/browser', { browser, loginHash, wrappedRecovery, authorization });
   await setMany([[slot(uid), vault], [loginSlot(me.username), { uid, sealed, refreshedFor: record.tag }], [resetSlot(uid), key]]);
 }

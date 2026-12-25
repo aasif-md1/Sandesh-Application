@@ -27,7 +27,7 @@ const MongoUser = model('User', new Schema({
   googleSubject: { type: String, unique: true, sparse: true },
 }, { timestamps: true }));
 
-const MongoRoom = model('Room', new Schema({
+const roomSchema = new Schema({
   name: String,
   dmKey: { type: String, unique: true, sparse: true },
   type: { type: String, enum: ['public', 'private', 'dm'] },
@@ -37,7 +37,9 @@ const MongoRoom = model('Room', new Schema({
   reads: { type: Map, of: Date, default: {} },
   joinedAt: { type: Map, of: Date, default: {} },
   last: { messageId: String, text: String, at: Date, by: String },
-}, { timestamps: true }));
+}, { timestamps: true });
+roomSchema.index({ members: 1, 'last.at': -1, updatedAt: -1 });
+const MongoRoom = model('Room', roomSchema);
 
 const messageSchema = new Schema({
   room: { ...ref('Room'), index: true },
@@ -59,7 +61,7 @@ messageSchema.index({ room: 1, createdAt: -1, _id: -1 });
 messageSchema.index({ pending: 1, createdAt: 1, _id: 1 }, { partialFilterExpression: { pending: { $exists: true } } });
 const MongoMessage = model('Message', messageSchema);
 
-export const Session = model('Session', new Schema({
+const sessionSchema = new Schema({
   _id: String,
   provider: { type: String, required: true, enum: ['otp', 'password', 'browser', 'firebase'] },
   loginHash: String,
@@ -68,7 +70,10 @@ export const Session = model('Session', new Schema({
   wrappedRecovery: String,
   uid: { ...ref('User'), required: true },
   expiresAt: { type: Date, expires: 0, required: true }
-}));
+});
+sessionSchema.index({ uid: 1, expiresAt: 1 });
+sessionSchema.index({ pushToken: 1 }, { sparse: true });
+export const Session = model('Session', sessionSchema);
 
 // All historical chat codes had six digits. Never recycle numbers from the
 // new eight-digit namespace, even when a reservation expires or a code rotates.

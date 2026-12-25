@@ -1,3 +1,4 @@
+import { LoadingScreen } from './Loading.jsx';
 import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import { useState, useEffect } from 'react';
 import { LockKeyhole, ShieldCheck, Download, Copy, Loader2 } from 'lucide-react';
@@ -11,6 +12,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
   const [request] = useState(() => initialPassword.current?.reset ? initialPassword.current : undefined);
   const [preset, setPreset] = useState(() => typeof initialPassword.current === 'string' ? initialPassword.current : undefined);
   const [recovered, setRecovered] = useState(false);
+  const [attempt,retry] = useState(0);
   const [record, setRecord] = useState(null);
   const [code, setCode] = useState('');
   const [saved, setSaved] = useState(false);
@@ -59,7 +61,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
       if (active) setError(e.isAxiosError ? errMsg(e) : 'Cannot open encrypted storage. Check browser storage and your account identity.');
     });
     return () => { active = false; };
-  }, [uid]);
+  }, [uid, attempt]);
 
   async function submit(e) {
     e.preventDefault();
@@ -96,6 +98,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
 
+  if (!record && !error) return <LoadingScreen label="Opening encrypted storage"/>;
   return <main className="key-page">
     <section className="key-card">
       <div className="wordmark"><Logo size={34} decorative />Sandesh</div>
@@ -146,9 +149,9 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
           onClick={() => { setReset(!reset); setRecovered(false); setError(''); setCode(''); }}>
           {reset ? 'Use device password' : 'Use saved recovery key'}
         </button>}
-      </CredentialForm> : !error && <p role="status">Opening encrypted storage…</p>}
+      </CredentialForm> : null}
       {!record && <CredentialWarning>{error}</CredentialWarning>}
-      {!record && error && <button className="cta" onClick={() => location.reload()}>Retry</button>}
+      {!record && error && <button className="cta" onClick={() => { setError(''); retry(n=>n+1); }}>Retry</button>}
       <button className="text-btn" onClick={() => logout()} disabled={busy}>Sign out</button>
     </section>
   </main>;

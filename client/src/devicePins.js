@@ -1,4 +1,5 @@
 import { get, set, setMany } from 'idb-keyval';
+import { api } from './api.js';
 
 import {android, phoneBiometric} from './mobile.js';
 
@@ -145,7 +146,6 @@ export function configurePin(uid,kind,mode,oldPin,nextPin,code) {
     let raw;
     if (mode==='reset') {
       // Only the user's independent recovery key can replace a forgotten PIN.
-      const {api} = await import('./api.js');
       const {recoveryKey,unlockIdentity} = await import('./crypto.js');
       const {data} = await api.get('/me/encryption');
       try { await unlockIdentity(uid,data,await recoveryKey(code)); }

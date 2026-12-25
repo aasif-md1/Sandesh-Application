@@ -1,9 +1,9 @@
 import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, changePhoneAlerts, useAlertState, phoneBound, suspendPhone } from './mobile.js';
-import Wallpapers from './Wallpapers.jsx';
+import { LoadingScreen, Skeleton, LoadError } from './Loading.jsx';
+import { coalesce, historyEdges, nextCursor, readHistory } from './historyLoading.js';
 import { wallStyle } from './wallpaper.js';
 import { SidePanel, WallpaperLink } from './SidePanel.jsx';
 import { historySync } from './sync.js';
-import HistoryDialog from './HistoryDialog.jsx';
 import { useDriveBackup } from './DriveBackup.jsx';
 import { createTransport } from './ratchet.js';
 import { openArchive, unseal } from './crypto.js';
@@ -14,7 +14,7 @@ import { arrivals, queueForRoom, visibleHistory } from './chatFlow.js';
 import './chatFlow.css';
 import { pin } from './vault.js';
 import { SafetyNumbers } from './Encryption.jsx';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Camera, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, ArrowDown, Sun, Moon,
   MessagesSquare,
@@ -40,22 +40,36 @@ import {
   Loader2
 } from 'lucide-react';
 import { format, isToday, isYesterday, isSameDay, formatDistanceToNowStrict } from 'date-fns';
-import { api, socket, errMsg } from './api.js';
+import { api, attachLive, errMsg } from './api.js';
+import { io } from 'socket.io-client';
 import { Avatar, Logo, beep, hashColor, ImageLightbox, copyText } from './ui.jsx';
-import { MediaPicker } from './MediaPicker.jsx';
-import { PhotoStudio } from './PhotoStudio.jsx';
 import { VoicePlayer, VoiceButton } from './Voice.jsx';
 import { ChatOptions, MessageOptions, ForwardPicker, Library, RichText } from './ChatTools.jsx';
 import { firstUnread, preview, selectChats, updateFlags, toggleStar } from './inbox.js';
 import { Postcard } from './Landscape.jsx';
 import { acceptedTypes, preparePhoto } from './photos.js';
-import Settings from './Settings.jsx';
 import NewChat, { MessageYourself } from './NewChat.jsx';
 
 import { messageGesture } from './messageGesture.js';
 import { newerReceipt, receiptLabel, useViewReceipts } from './receipts.js';
 import { monitorConnection } from './live.js';
 import { Receipt } from './Receipt.jsx';
+
+const socket = attachLive(io('/', {
+  autoConnect:false, reconnectionDelay:500, reconnectionDelayMax:4000,
+  ...(import.meta.env?.VITE_HOSTED === '1' && {path:'/api/live', addTrailingSlash:false, transports:['websocket']})
+}));
+const Settings = lazy(()=>import('./Settings.jsx'));
+const Wallpapers = lazy(()=>import('./Wallpapers.jsx'));
+const HistoryDialog = lazy(()=>import('./HistoryDialog.jsx'));
+const MediaPicker = lazy(()=>import('./MediaPicker.jsx').then(m=>({default:m.MediaPicker})));
+const PhotoStudio = lazy(()=>import('./PhotoStudio.jsx').then(m=>({default:m.PhotoStudio})));
+
+function PanelLoading({ media=false }) {
+  return <div className="panel-wait">
+    <Skeleton kind={media?'media':'list'} label={media?'Opening photos':'Opening panel'} count={media?9:6}/>
+  </div>;
+}
 
 function PhoneTabs({ me, archived, unread, switchList, openPanel, panel }) {
   const track = useRef();
@@ -198,7 +212,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [msgs, setMsgs] = useState({});
   // A live receipt may beat its history request, or arrive out of order.
   const recentReceipts = useRef(new Map());
-  const [more, setMore] = useState({});
+  const reads = useRef(new Map());
+  const initialRooms = useRef(null);
+  const lifetime = useRef(new AbortController());
+  const [roomError,setRoomError] = useState('');
+  const [pageError,setPageError] = useState({});
+  const cursor = useMemo(()=>nextCursor(msgs[active]),[msgs[active]]);
   const [typing, setTyping] = useState({});
   const [online, setOnline] = useState(new Set());
   const [wall, setWall] = useState(null);
@@ -238,9 +257,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   ref.current = { privateList, active, msgs, rooms, settings, prefs, modal, options, lightbox, forward };
 
   const notify = (m) => {
-    setToast(m);
+    if (!alive.current || !m) return;
+    setToast(String(m));
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 3500);
+    toastTimer.current = setTimeout(() => setToast(''), m.length > 55 ? 5600 : 3400);
   };
 
   const leavePrivate = () => {
@@ -268,13 +288,14 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   }, [active,privateList,modal,prefs,options,rooms]);
   useEffect(() => {
     alive.current = true;
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
     const hide = () => {
       if (!document.hidden) return;
       setGate(null);
       if (ref.current.privateList || ref.current.prefs[ref.current.active]?.locked) leavePrivate();
     };
     document.addEventListener('visibilitychange',hide);
-    return () => { alive.current = false; document.removeEventListener('visibilitychange',hide); };
+    return () => { alive.current = false; lifetime.current.abort(); document.removeEventListener('visibilitychange',hide); };
   }, []);
 
   const savePrefs = async change => {
@@ -305,7 +326,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       const next = {...all};
       for (const [id,rows] of Object.entries(all)) {
         if (rows?.some(m => removed.has(m._id))) {
-          next[id] = rows.map(m => removed.has(m._id) ? {_id:m._id,sender:m.sender,createdAt:m.createdAt,removedHere:true} : m);
+          next[id] = rows.map(m => removed.has(m._id) ? {_id:m._id,sender:m.sender,createdAt:m.createdAt,needsEarlier:m.needsEarlier,removedHere:true} : m);
         }
       }
       return next;
@@ -382,10 +403,15 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       window.removeEventListener('keydown', shortcuts);
     };
   }, []);
-  const loadRooms = useCallback(async () => {
+  const loadRooms = useCallback(() => coalesce(reads.current, 'rooms', async () => {
+    if (!alive.current) return;
     try {
-      const result = await api.get('/rooms');
+      const preload = initialRooms.current;
+      initialRooms.current = null;
+      const result = preload ? await preload : await readHistory(api, '/rooms', {}, lifetime.current.signal);
       const data = ref.current.settings.previews ? await transport.previews(result.data).catch(() => result.data) : result.data;
+      if (!alive.current) return;
+      setRoomError('');
       setRooms(old => {
         const previous = new Map(old.map(r => [r._id, r]));
         return data.map(r => {
@@ -395,9 +421,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         });
       });
       setActive(id => data.some(r => r._id === id) ? id : null);
-    } catch (e) { notify(errMsg(e)); }
-    finally { setLoading(false); }
-  }, []);
+    } catch (e) {
+      if (alive.current) setRoomError('Could not refresh chats. ' + errMsg(e));
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }), []);
 
   const markRead = id => {
     if (ref.current.prefs[id]?.unread) setFlag(id, { unread: false });
@@ -434,10 +463,15 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     }
   };
 
-  const fetchMsgs = useCallback(async (id, cursor) => {
+  const fetchMsgs = useCallback((id, cursor) => coalesce(reads.current, id+':'+(cursor?._id || 'recent'), async () => {
+    if (!alive.current) return;
+    const setIssue = cursor ? setPageError : setFailed;
+    setIssue(v => v[id] ? { ...v, [id]: '' } : v);
     try {
       const params = cursor ? { before: cursor.createdAt, beforeId: cursor._id } : {};
-      const { data: rows, headers } = await api.get('/rooms/' + id + '/messages', { params });
+      const { data: rows, headers } = await readHistory(api, '/rooms/' + id + '/messages', params, lifetime.current.signal);
+      if (!alive.current) return;
+      const more = headers['x-sandesh-more'] === '1' || (headers['x-sandesh-more'] == null && rows.length === 40);
       const data = [];
       const discarded = rows.filter(row => row.deleted && ref.current.prefs[id]?.stars?.includes(row._id));
       if (discarded.length) savePrefs(data => discarded.forEach(row => toggleStar(data, id, row._id, true)));
@@ -457,13 +491,16 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       };
       // Bound concurrent crypto and photo work for long conversations.
       for (let i = 0; i < rows.length; i += 4) {
+        if (!alive.current) return;
         data.push(...await Promise.all(rows.slice(i, i + 4).map(read)));
       }
+      if (!alive.current) return;
       for (const item of data) {
         if (tombstones.current.has(item._id)) Object.assign(item, { deleted: true, text: '', image: null, voice: null, replyTo: null });
       }
       setMsgs(all => {
         const current = all[id] || [];
+        const edges = historyEdges(current, data, cursor, more);
         const entries = new Map(current.map(m => [m._id, m]));
         for (const item of data) {
           const id = item._id;
@@ -476,6 +513,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           const m = entries.get(mid);
           if (m) entries.set(mid,{_id:mid, sender:m.sender, createdAt:m.createdAt, removedHere:true});
         }
+        for (const [mid,needsEarlier] of edges) {
+          if (entries.has(mid)) entries.set(mid, { ...entries.get(mid), needsEarlier });
+        }
         const merged = [...entries.values()]
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id));
         return { ...all, [id]: merged };
@@ -485,14 +525,11 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         setRooms(list => list.map(room => room._id === id && room.last?.messageId === latest._id
           ? { ...room, last: { ...room.last, text: preview(latest) } } : room));
       }
-      setFailed(v => ({ ...v, [id]: false }));
-      setMore(m => ({ ...m, [id]: headers['x-sandesh-more'] === '1' || data.length === 40 }));
       if (!cursor && ref.current.active === id && awayRoom.current !== id && !document.hidden) markRead(id);
     } catch (e) {
-      setFailed(v => ({ ...v, [id]: true }));
-      notify(errMsg(e));
+      if (alive.current) setIssue(v => ({ ...v, [id]: (cursor ? 'Could not load earlier messages. ' : 'Could not refresh messages. ') + errMsg(e) }));
     }
-  }, []);
+  }, !cursor), []);
 
   const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
   const updatePending = (key,patch) => setOutbox(all => patch
@@ -656,8 +693,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             channel.current?.postMessage('history');
             drive.schedule();
           }
-          // A sibling tab may have committed and acknowledged first.
-          refreshHistory();
+          // Sibling tabs refresh through the history broadcast.
+          if (changed) refreshHistory();
           if (storageIssue && !failures) notify('Some messages are pending. Check device storage. Sandesh will retry.');
           failures = failed ? Math.min(failures + 1, 6) : 0;
           if (waiting) schedule();
@@ -694,15 +731,20 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         if (!running()) return;
         clearTimeout(reconnect);
         setConn(true);
+        if (connectedBefore) refreshHistory();
         schedule(0);
         if (connectedBefore) refreshDevice();
         connectedBefore = true;
       },
-      connect_error: () => {
+      connect_error: e => {
+        if (e.message === 'unauthorized' && current()) return onLogout(false, true);
         setConn(false);
         if (!socket.active) reconnect = setTimeout(() => { if (alive && socket.auth?.uid === me._id) socket.connect(); }, 3000);
       },
-      disconnect: () => { setConn(false); setOnline(new Set()); setTyping({}); },
+      disconnect: reason => {
+        if (reason === 'io server disconnect' && current()) return onLogout(false, true);
+        setConn(false); setOnline(new Set()); setTyping({});
+      },
       'rooms:refresh': loadRooms,
       'activity:changed': hidden => setMe(m => m && ({ ...m, hideActivity: hidden })),
       'device:refill': curve => {
@@ -790,6 +832,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         setRooms(rs => rs.map(r => r._id === roomId ? { ...r, members, admin } : r)),
     };
     Object.entries(on).forEach(([e, f]) => socket.on(e, f));
+    // Start the inbox request with device enrollment. Never render it until
+    // local lock and archive preferences have been loaded successfully.
+    initialRooms.current = readHistory(api, '/rooms', {}, lifetime.current.signal);
+    initialRooms.current.catch(()=>{});
     transport.start().then(async () => {
       if (!alive) return;
       if (!await savePrefs()) throw new Error('Local privacy preferences unavailable.');
@@ -918,9 +964,11 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   useLayoutEffect(()=>{ latestOpen.current=open; });
   const openFromList=useCallback(id=>latestOpen.current(id),[]);
   if (deviceError && modal === 'settings') return <div className="device-settings">
+    <Suspense fallback={<PanelLoading/>}>
     <Settings accountOnly me={me} setMe={setMe} device={transport.device} unlink={transport.unlink}
       s={settings} set={setSettings} notify={message => setDeviceError(message)}
       onLogout={onLogout} onClose={() => setModal(null)} />
+    </Suspense>
   </div>;
   if (deviceError) return <main className="boot">
     <Logo size={56} /><p role="alert">{deviceError}</p>
@@ -928,6 +976,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     <button onClick={() => setModal('settings')}>Manage linked devices</button>
     <button onClick={() => onLogout()}>Sign out</button>
   </main>;
+  if (!started) return <LoadingScreen label="Preparing your chats"/>;
   const selectedRoom = !!prefs[options]?.locked === privateList && rooms.find(r => r._id === options);
   const selectedFlags = prefs[options] || {};
   const optionsUnread = selectedRoom?.unread || selectedFlags.unread;
@@ -969,6 +1018,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       </nav>
 
       {userPanel && (
+        <Suspense fallback={<PanelLoading/>}>
         <Settings key={modal} profileOnly={modal === 'profile'}
           device={transport.device} unlink={transport.unlink}
           onLock={onLock}
@@ -983,6 +1033,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           onLogout={onLogout}
           notify={notify}
         />
+        </Suspense>
       )}
 
       {/* Side list */}
@@ -1031,6 +1082,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
 
         {android && !archived && !privateList && started && <AlertOffer/>}
         <div className="rooms">
+          {loading && <Skeleton/>}
+          {roomError && <LoadError message={roomError} retry={loadRooms}/>}
           {hasLocked && !privateList && !archived && !q && filter==='all' &&
             <button className="locked-folder" onClick={()=>setGate({mode:'folder'})}>
               <Lock size={18}/>Locked chats<ChevronRight size={17}/>
@@ -1040,7 +1093,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             selected={active===r._id} draft={active===r._id ? null : drafts[r._id]}
             previews={settings.previews} typing={typing[r._id]} online={online}
             open={openFromList} search={search} setOptions={setOptions}/>)}
-          {android && !loading && !rooms.length && !q && filter === 'all' && !archived ? (
+          {!roomError && !loading && (android && !rooms.length && !q && filter === 'all' && !archived ? (
             <div className="first-chat">
               <Postcard/>
               <h3>Your first conversation</h3>
@@ -1050,7 +1103,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             </div>
           ) : !list.length && !(hasLocked && !archived && !q && filter==='all') && (
             <div className="none">
-              {loading ? 'Opening your chats…' : q ? 'No chats found.' : filter === 'unread' ? 'You’re all caught up.' :
+              {q ? 'No chats found.' : filter === 'unread' ? 'You’re all caught up.' :
                 archived ? 'No archived chats here.' : filter !== 'all' ? 'No chats in this filter.' :
                 archivedCount ? 'All chats are archived.' : 'Start a conversation with a friend or create a group.'}
               {!loading && <button className="empty-action" onClick={() => {
@@ -1059,7 +1112,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
                 else setModal('new');
               }}>{q || filter !== 'all' ? 'Clear filters' : archived ? 'Show chats' : archivedCount ? 'Open archive' : 'New chat'}</button>}
             </div>
-          )}
+          ))}
         </div>
       </aside>
 
@@ -1083,9 +1136,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             batch={{...batch,picker:{...batch.picker,selfButton:!personalChat ? selfButton : null}}}
             onRemove={m => removeHere(active,m)}
             openingUnread={openingUnread}
-            hasMore={more[room._id]}
-            onMore={() => fetchMsgs(room._id, msgs[room._id][0])}
-            onRetry={failed[active] ? () => fetchMsgs(active) : null}
+            hasMore={!!cursor}
+            gap={cursor && cursor._id !== msgs[active]?.[0]?._id ? cursor._id : null}
+            onMore={() => cursor && fetchMsgs(room._id, cursor)}
+            historyError={failed[active]}
+            earlierError={pageError[active]}
+            onRetry={() => fetchMsgs(active)}
             draft={drafts[active] || {}}
             updateDraft={patch => changeDraft(room._id, patch)}
             sending={sending[active]}
@@ -1108,7 +1164,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             notify={notify}
             onZoomImage={(src) => setLightbox(src)}
           />
-        ) : (
+        ) : loading ? <Skeleton kind="messages" count={5} label="Preparing inbox"/> : roomError ?
+          <div className="empty"><Logo size={52}/></div> : (
           <div className="empty">
             {privateList ? <><Lock size={32}/><h2>Locked chats</h2><p>Select a chat to read it here.</p></> : <>
             <Postcard />
@@ -1183,14 +1240,17 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         />
       )}
       {modal === 'wallpaper' && room && <SidePanel right title="Chat wallpaper" back={() => setModal('info')} close={() => setModal(null)}>
-        <Wallpapers settings={settings} override={chatWall} save={saveWall} reset={() => saveWall(null)} />
+        <Suspense fallback={<Skeleton kind="media" label="Loading wallpapers"/>}>
+          <Wallpapers settings={settings} override={chatWall} save={saveWall} reset={() => saveWall(null)} />
+        </Suspense>
       </SidePanel>}
       {sync && !modal && !options && !lightbox && !forward &&
-        <HistoryDialog sync={sync} controller={controller.current} />}
+        <Suspense fallback={<PanelLoading/>}><HistoryDialog sync={sync} controller={controller.current} /></Suspense>}
       {lightbox && <ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />}
       {toast && (
-        <div className="toast" role="status">
-          {toast}
+        <div className="toast" role="status" key={toast}>
+          <Info size={16}/><span>{toast}</span>
+          <button type="button" onClick={()=>setToast('')} aria-label="Dismiss notification"><X size={16}/></button>
         </div>
       )}
     </div>
@@ -1203,6 +1263,9 @@ function Pane({
   msgs,
   openingUnread,
   hasMore,
+  gap,
+  historyError,
+  earlierError,
   onMore,
   onRetry,
   draft,
@@ -1244,22 +1307,25 @@ function Pane({
   const [library, setLibrary] = useState(false);
   const [recording, setRecording] = useState(false);
   const [away, setAway] = useState(false);
-  const [unseen,setUnseen] = useState(0);
+  const [arrivalBase,setArrivalBase] = useState(null);
+  const incoming = useMemo(()=>arrivals(msgs,arrivalBase,me._id),[msgs,arrivalBase,me._id]);
+  const unseen = incoming.length;
   const lastRow = useRef(null);
   const trackPosition = () => {
     const el = box.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 42;
     if (near === stick.current && near !== away) return;
+    if (!near && !away) setArrivalBase(lastRow.current);
     if (near !== stick.current || near && away) onAway(!near);
     stick.current = near;
     setAway(!near);
-    if (near) setUnseen(0);
+    if (near) setArrivalBase(null);
   };
   const follow = () => {
     stick.current = true;
     setAway(false);
-    setUnseen(0);
+    setArrivalBase(null);
     onAway(false);
   };
   const focusInput = () => ta.current?.focus({preventScroll:true});
@@ -1280,6 +1346,8 @@ function Pane({
   const [match, setMatch] = useState(0);
   const [preparing, setPreparing] = useState(false);
   const [paging, setPaging] = useState(false);
+  const fetchingPage = useRef(false);
+  const lastTop = useRef(0);
   const matches = useMemo(() => !query.trim() ? [] : (msgs || []).filter(m =>
     !m.deleted && !m.inaccessible && m.text?.toLowerCase().includes(query.trim().toLowerCase())).reverse(), [query, msgs]);
   const selected = jumpId || (finding && matches[match]?._id);
@@ -1311,13 +1379,7 @@ function Pane({
       fresh?.animate?.([{opacity:.5,transform:'translateY(7px)'},{opacity:1,transform:'translateY(0)'}],
         {duration:195,easing:'cubic-bezier(.18,.8,.25,1)'});
     }
-    if (next && lastRow.current?._id !== next._id && !stick.current) {
-      const fresh = arrivals(msgs,lastRow.current,me._id);
-      if (fresh.length) {
-        setUnseen(n => n + fresh.length);
-        setBoundary(old => unseen && old ? old : fresh[0]._id);
-      }
-    }
+    if (unseen && !stick.current) setBoundary(incoming[0]._id);
     lastRow.current = next || lastRow.current;
     if (msgs?.length && firstPage.current) {
       firstPage.current = false;
@@ -1336,7 +1398,7 @@ function Pane({
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
     if (stick.current && away) follow();
-  }, [msgs?.length, msgs?.at(-1)?._id, outgoingVoice, outbox.length]);
+  }, [msgs?.length, msgs?.at(-1)?._id, outgoingVoice, outbox.length, incoming[0]?._id]);
 
   // Android IME, multiline input, image loads and the reply bar all resize
   // the list. Follow the bottom only while the reader is already there.
@@ -1429,19 +1491,25 @@ function Pane({
   };
 
   const older = async () => {
-    if (paging) return;
+    if (!hasMore || fetchingPage.current || !box.current) return;
+    fetchingPage.current = true;
     setPaging(true);
-    const h = box.current.scrollHeight - box.current.scrollTop;
+    const el = box.current;
+    const top = el.getBoundingClientRect().top;
+    const anchor = Array.from(el.querySelectorAll('[data-message]')).find(row=>row.getBoundingClientRect().bottom>top);
+    const offset = anchor?.offsetTop;
     const previousSelection = selected;
     stick.current = false;
     onAway(true);
     await onMore();
     setPaging(false);
     requestAnimationFrame(() => {
-      if (!box.current) return;
-      const match = box.current.querySelector('.match');
+      fetchingPage.current = false;
+      if (box.current !== el) return;
+      const match = el.querySelector('.match');
       if (match && !previousSelection) match.scrollIntoView({ block: 'center' });
-      else box.current.scrollTop = box.current.scrollHeight - h;
+      else if (anchor?.isConnected) el.scrollTop += anchor.offsetTop - offset;
+      lastTop.current = el.scrollTop;
       trackPosition();
     });
   };
@@ -1489,6 +1557,9 @@ function Pane({
     const selecting = pick.active && available;
     return (
       <div key={m._id} data-message={m._id} className={selected === m._id ? "mwrap match" : "mwrap"}>
+        {gap === m._id && <button className="older" disabled={paging} onClick={older}>
+          {paging ? 'Loading…' : 'Load messages in between'}
+        </button>}
         {newDay && (
           <div className="day">
             <span>{day(d)}</span>
@@ -1578,7 +1649,7 @@ function Pane({
         </div>
       </div>
     );
-  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording,pick.ids,pick.active]);
+  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording,pick.ids,pick.active,gap,paging]);
 
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
@@ -1592,6 +1663,7 @@ function Pane({
   };
   return (
     <>
+      <Suspense fallback={<PanelLoading media/>}>
       {photos && <PhotoStudio photos={photos} caption={text} recipient={v.self ? 'Message yourself' : v.title}
         disabled={waiting || reconnecting} close={() => setPhotos(null)}
         send={(media, first) => { stick.current = true; return onSend(media, first); }}/>}
@@ -1599,6 +1671,7 @@ function Pane({
         close={() => {setCamera(false);setGallery(false);}}
         browse={() => imgInputRef.current?.click()}
         onPhoto={images => { setCamera(false); setGallery(false); setPhotos(images); }}/>}
+      </Suspense>
 
       {pick.overlay}
       {action && !action.deleted && <MessageOptions select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
@@ -1659,15 +1732,23 @@ function Pane({
         ref={box}
         onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
         onDrop={e => { e.preventDefault(); if (!pick.active) attach(Array.from(e.dataTransfer.files)); }}
-        onScroll={trackPosition}
+        onScroll={e=>{
+          const y=e.currentTarget.scrollTop;
+          const approaching=y<105 && y<lastTop.current;
+          lastTop.current=y;
+          trackPosition();
+          if (approaching && hasMore && !gap && !earlierError && !finding && !stick.current) older();
+        }}
         aria-live="polite"
       >
-        {hasMore && (
+        {hasMore && earlierError && <LoadError message={earlierError} retry={older}/>}
+        {hasMore && !gap && !earlierError && (
           <button className="older" disabled={paging} onClick={older}>
-            <ChevronUp size={16} /> Load earlier messages
+            {paging ? <><Loader2 size={15} className="spin"/> Loading earlier messages…</> : <><ChevronUp size={16}/> Load earlier messages</>}
           </button>
         )}
-        {!msgs && (onRetry ? <button className="older" onClick={onRetry}>Retry loading messages</button> : <div className="none">Loading…</div>)}
+        {!msgs && !historyError && <Skeleton kind="messages" count={6} label="Loading messages"/>}
+        {historyError && <LoadError message={historyError} retry={onRetry}/>}
         {msgs?.length === 0 && !outbox.length && !outgoingVoice && <div className="none">{v.self
           ? 'Keep notes, photos and voice messages here for yourself.' : 'Send the first message'}</div>}
         {bubbles}
@@ -1698,12 +1779,25 @@ function Pane({
 
       {/* Composer Footer */}
       <footer className="composer">{pick.footer || <>
-        {away && <button className={'latest' + (unseen ? ' with-count' : '')} aria-label={unseen ? unseen+' new messages. Jump to latest' : 'Jump to latest'}
+        {away && <button className={'latest' + (unseen ? ' with-count' : '')} aria-label={unseen ? unseen+' new '+(unseen === 1 ? 'message' : 'messages')+'. Jump to latest' : 'Jump to latest'}
           onMouseDown={e => e.preventDefault()} onClick={() => {
             closeFind();
             const el = box.current;
             el.scrollTo({top:el.scrollHeight,behavior:scrollMotion()});
-          }}><span aria-live="polite">{unseen ? (unseen > 99 ? '99+' : unseen)+' new' : ''}</span><ArrowDown size={18} /></button>}
+          }}>
+          {unseen > 0 && <>
+            <svg className="arrival-stack" viewBox="0 0 30 26" aria-hidden="true">
+              {unseen >= 3 && <rect x="3" y="3" width="20" height="14" rx="3" transform="rotate(-14 13 10)" opacity=".34"/>}
+              {unseen >= 2 && <rect x="5" y="5" width="20" height="14" rx="3" transform="rotate(-7 15 12)" opacity=".65"/>}
+              <g key={unseen}>
+                <rect x="7" y="8" width="21" height="15" rx="3.4"/>
+                <path d="m8 10 8 5.4q1.5 1 3 0l8-5.4" fill="none" stroke="var(--panel)" strokeWidth="1.7" strokeLinecap="round"/>
+              </g>
+            </svg>
+            <span aria-live="polite" aria-atomic="true"><b key={unseen}>{unseen}</b> new</span>
+          </>}
+          <ArrowDown size={16}/>
+        </button>}
         {voice && !outgoingVoice && <div className="pending-img-bar">
           <VoicePlayer voice={voice} />
           <button className="ib" aria-label="Discard voice note" disabled={sending} onClick={() => updateDraft({ voice: null })}><Trash2 size={18} /></button>

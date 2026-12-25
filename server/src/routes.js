@@ -8,7 +8,8 @@ import { Router, json } from 'express';
 import { attachGmail } from './gmail.js';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import rateLimit from 'express-rate-limit';
-import { User, Room, Message, withRefs, nextCode } from './models.js';
+import { User, Room, Message, withRefs, nextCode, localMode } from './models.js';
+import { Types } from 'mongoose';
 import { endSession, startSession, requireAuth, revokeSessions, getBrowser, saveBrowser } from './auth.js';
 import { photo, safeImage, presentMessage, validId } from './media.js';
 import { syncPresence, liveSnapshot } from './socket.js';
@@ -150,11 +151,15 @@ api.post('/me/regenerate-code', limit(10), wrap(async (req, res) => {
   res.json({ userCode: u.userCode, user: myProfile(u) });
 }));
 
-const shape = async (room, uid) => {
+function unreadRange(room, uid) {
+  const since = Math.max(new Date(room.joinedAt?.get(uid) || 0), new Date(room.reads?.get(uid) || 0));
+  return { room: room._id, createdAt: { $gt: new Date(since) } };
+}
+
+const shape = async (room, uid, counts) => {
   const joined = new Date(room.joinedAt?.get(uid) || 0);
-  const since = new Date(Math.max(joined, new Date(room.reads?.get(uid) || 0)));
-  const unread = await Message.countDocuments({
-    room: room._id, sender: { $ne: uid }, createdAt: { $gt: since }, deleted: { $ne: true }
+  const unread = counts ? counts.get(room.id) || 0 : await Message.countDocuments({
+    ...unreadRange(room, uid), sender: { $ne: uid }, deleted: { $ne: true }
   });
   return {
     _id: room.id, name: room.name, type: room.type, admin: room.admin,
@@ -217,7 +222,20 @@ api.post('/dm/connect', invites, perUser, wrap(async (req, res) => {
 
 api.get('/rooms', wrap(async (req, res) => {
   const rooms = await Room.find({ members: req.uid }).populate('members', PUB).sort({ 'last.at': -1, updatedAt: -1 });
-  res.json(await Promise.all(rooms.map(r => shape(r, req.uid))));
+  // Bound work per query and use the room/date history index for each range.
+  // Avoid a separate database round trip per conversation on every refresh.
+  const counts = localMode ? null : new Map();
+  if (counts) {
+    for (let i = 0; i < rooms.length; i += 100) {
+      const ranges = rooms.slice(i, i+100).map(room => unreadRange(room, req.uid));
+      const totals = await Message.aggregate([
+        { $match: { $or: ranges, sender: { $ne: new Types.ObjectId(req.uid) }, deleted: { $ne: true } } },
+        { $group: { _id: '$room', n: { $sum: 1 } } }
+      ]);
+      for (const row of totals) counts.set(String(row._id), row.n);
+    }
+  }
+  res.json(await Promise.all(rooms.map(r => shape(r, req.uid, counts))));
 }));
 
 api.get('/rooms/discover', wrap(async (req, res) => {
@@ -320,16 +338,16 @@ api.get('/rooms/:id/messages', wrap(async (req, res) => {
     if (beforeId) filter.$or = [{ createdAt: { $lt: date } }, { createdAt: date.toISOString(), _id: { $lt: beforeId } }];
     else filter.createdAt = { $lt: date };
   }
-  const page = Message.find(filter).select('+waitingFor +unseenBy').sort({ createdAt: -1, _id: -1 }).limit(40);
+  const page = Message.find(filter).select('+waitingFor +unseenBy').sort({ createdAt: -1, _id: -1 }).limit(41);
   const rows = await withRefs(page, room).lean();
   const output = [];
   let bytes = 0;
   for (const row of rows) {
     const item = presentMessage(await deliverArchive(row, req.uid), req.uid);
     bytes += Buffer.byteLength(JSON.stringify(item));
-    if (output.length && bytes > 3900000) break;
+    if (output.length === 40 || (output.length && bytes > 3900000)) break;
     output.push(item);
   }
-  res.set('X-Sandesh-More', rows.length === 40 || output.length < rows.length ? '1' : '0');
+  res.set('X-Sandesh-More', output.length < rows.length ? '1' : '0');
   res.json(output.reverse());
 }));

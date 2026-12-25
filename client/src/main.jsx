@@ -2,9 +2,9 @@ import { dropPinKey, broadcastLock, listenPinLock } from './devicePins.js';
 import { syncPhoneAlerts } from './mobile.js';
 import { Component, useEffect, useState, lazy, Suspense, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, identify, socket, errMsg, startupRead } from './api.js';
+import { api, identify, disconnectLive, errMsg, startupRead } from './api.js';
 import { useSettings } from './settings.js';
-import Auth, { AuthShell } from './Auth.jsx';
+import { LoadingScreen, LoadError } from './Loading.jsx';
 import { allowPinRelock, clearTab, lastActivity, touchTab, lockDelay, listenForLock, resumeGuard } from './tabSession.js';
 import { del } from 'idb-keyval';
 import { Logo } from './ui.jsx';
@@ -15,6 +15,7 @@ import './messaging.css';
 import './mobile.css';
 import Launch from './Launch.jsx';
 
+const Auth = lazy(() => import('./Auth.jsx'));
 const AppGate = lazy(() => import('./PinLock.jsx').then(m=>({default:m.AppGate})));
 const UpgradeLock = lazy(() => import('./PinLock.jsx').then(m=>({default:m.UpgradeLock})));
 const Encryption = lazy(() => import('./Encryption.jsx'));
@@ -38,6 +39,11 @@ function App() {
     setIdentity(identity);
   };
   const enter = (user, password, restoring = false) => {
+    // Overlap code downloads with the PIN check. No keys or chats are opened here.
+    if (user) {
+      import('./Encryption.jsx').catch(()=>{});
+      import('./Chat.jsx').catch(()=>{});
+    }
     if (!restoring || !user) syncPhoneAlerts(null);
     dropPinKey();
     if (!restoring) clearTab(true);
@@ -51,7 +57,7 @@ function App() {
   };
   const closeChats = () => {
     initialPassword.current = undefined;
-    socket.disconnect();
+    disconnectLive();
     setIdentity(null);
   };
   const lock = () => {
@@ -121,7 +127,7 @@ function App() {
   }, [identity, policy, settings.pinPolicy]);
   const expire = () => {
     del('sandesh:unlock').catch(() => {});
-    socket.disconnect();
+    disconnectLive();
     // An old request may finish after a different tab has already signed in.
     if (session.current?.current()) clearTab(true);
     enter(null, undefined, true);
@@ -145,15 +151,9 @@ function App() {
       if (e.response?.status === 401 && !e.config.url.startsWith('/auth/')) expire();
       return Promise.reject(e);
     });
-    const disconnected = reason => { if (reason === 'io server disconnect') expire(); };
-    const authError = e => { if (e.message === 'unauthorized') expire(); };
-    socket.on('disconnect', disconnected);
-    socket.on('connect_error', authError);
     restore();
     return () => {
       api.interceptors.response.eject(interceptor);
-      socket.off('disconnect', disconnected);
-      socket.off('connect_error', authError);
     };
   }, []);
   const logout = async (everywhere = false, revoked = false) => {
@@ -161,18 +161,15 @@ function App() {
     try { await api.post(everywhere ? '/me/sign-out-all' : '/auth/logout'); expire(); }
     catch { window.alert('Could not sign out. Check your connection and try again.'); }
   };
-  if (!ready && error) return <AuthShell>
-    <header className="authcard-head"><h2>Getting Sandesh ready</h2><p role="alert">{error}</p></header>
-    <button className="cta" onClick={restore}>Try again</button>
-  </AuthShell>;
-  if (!ready) return <main className="boot"><Logo size={56} />
-    Opening Sandesh…
-  </main>;
-  if (!me) return <Auth onAuth={enter} forgot={forgot} />;
+  if (!ready && error) return <main className="boot"><Logo size={48}/><LoadError message={error} retry={restore}/></main>;
+  if (!ready) return <LoadingScreen/>;
+  if (!me) return <Suspense fallback={<LoadingScreen signIn label="Preparing sign-in"/>}>
+    <Auth onAuth={enter} forgot={forgot} />
+  </Suspense>;
   if (!window.isSecureContext || !crypto.subtle) {
     return <main className="boot">Encryption requires HTTPS or localhost.<button onClick={() => logout()}>Sign out</button></main>;
   }
-  return <Suspense fallback={<main className="boot">Opening Sandesh…</main>}>
+  return <Suspense fallback={<LoadingScreen/>}>
     {identity?.uid === me._id
       ? settings.autoLock && !settings.pinPolicy
         ? <UpgradeLock uid={me._id} done={()=>setSettings({pinPolicy:true})} signOut={()=>logout()}/>
@@ -202,6 +199,6 @@ const root = import.meta.hot?.data.root ?? createRoot(document.getElementById('r
 if (import.meta.hot) import.meta.hot.data.root = root;
 const testingDrive = new URLSearchParams(location.search).has('drive-test');
 root.render(<AppBoundary>{testingDrive
-  ? <Suspense fallback={<main className="boot">Opening Drive test…</main>}><DriveCheck /></Suspense>
+  ? <Suspense fallback={<LoadingScreen label="Connecting to Drive"/>}><DriveCheck /></Suspense>
   : <><div id="session"><App /></div><Launch /></>}
 </AppBoundary>);

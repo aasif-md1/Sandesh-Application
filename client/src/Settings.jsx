@@ -1,3 +1,4 @@
+import { Skeleton, LoadError } from './Loading.jsx';
 import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import {LockSettings} from './PinLock.jsx';
 import { android, useAlertState, changePhoneAlerts, openAlertSettings } from './mobile.js';
@@ -67,11 +68,17 @@ const TABS = [
 ];
 
 function Devices({ current, unlink, notify, onSync }) {
-  const [devices, setDevices] = useState([]);
+  const [devices, setDevices] = useState(null);
+  const [attempt, retry] = useState(0);
   const [error, setError] = useState('');
   useEffect(() => {
-    api.get('/me/devices').then(r => setDevices(r.data)).catch(e => setError(errMsg(e)));
-  }, []);
+    const controller = new AbortController();
+    api.get('/me/devices',{signal:controller.signal}).then(r => setDevices(r.data))
+      .catch(e => { if (!controller.signal.aborted) setError(errMsg(e)); });
+    return ()=>controller.abort();
+  }, [attempt]);
+  if (!devices) return error ? <LoadError message={error} retry={()=>{setError('');retry(n=>n+1);}}/> :
+    <Skeleton count={3} label="Loading linked devices"/>;
   const remove = async curve => {
     if (!window.confirm('Unlink this device? It will miss pending and future deliveries. Its saved history stays on it.')) return;
     try {

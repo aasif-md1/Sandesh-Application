@@ -13,6 +13,53 @@ import { monitorConnection } from '../src/live.js';
 import { cropBox, aspectBox } from '../src/photoEdits.js';
 import { voiceGesture, voiceRelease, wave } from '../src/voiceGesture.js';
 import { messageGesture } from '../src/messageGesture.js';
+import { coalesce, historyEdges, nextCursor, readHistory } from '../src/historyLoading.js';
+
+test('overlapping recent and older responses keep the earliest unseen page even with hidden messages', () => {
+  let rows = [];
+  const merge = (ids, before, more) => {
+    const page = ids.map(_id=>({_id}));
+    const edges = historyEdges(rows, page, before, more);
+    const entries = new Map([...rows,...page].map(row=>[row._id,row]));
+    for (const [id,needsEarlier] of edges) entries.get(id).needsEarlier = needsEarlier;
+    rows = [...entries.values()].sort((a,b)=>a._id-b._id);
+  };
+  merge([5,6], null, true);
+  merge([3,4], nextCursor(rows), true);
+  rows[0].removedHere = true;
+  merge([6,7], null, true);
+  assert.equal(nextCursor(rows)._id, 3);
+  merge([1,2], nextCursor(rows), false);
+  merge([5,6,7], null, true);
+  assert.equal(nextCursor(rows), undefined);
+  merge([10,11], null, true);
+  assert.equal(nextCursor(rows)._id,10);
+  merge([7,8,9], nextCursor(rows), true);
+  assert.equal(nextCursor(rows),undefined);
+});
+
+test('history request bursts use one trailing refresh and never double-fetch an older page', async () => {
+  const reads=new Map();
+  let calls=0;
+  const run=async()=>{ calls++; await Promise.resolve(); };
+  await Promise.all(Array.from({length:8},()=>coalesce(reads,'recent',run)));
+  assert.equal(calls,2);
+  await Promise.all(Array.from({length:8},()=>coalesce(reads,'earlier',run,false)));
+  assert.equal(calls,3);
+  assert.equal(reads.size,0);
+});
+
+test('history reads recover from transient service errors but never retry denied requests', async () => {
+  let calls=0;
+  const testRead = status=>readHistory({get:async()=>{
+    if (++calls===1) throw Object.assign(new Error('failed'),{isAxiosError:true,response:{status}});
+    return 'ok';
+  }},'/rooms',{},new AbortController().signal);
+  assert.equal(await testRead(503),'ok');
+  calls=0;
+  await assert.rejects(testRead(403));
+  assert.equal(calls,1);
+});
 
 test('out-of-order notifications never downgrade a receipt', () => {
   assert.equal(newerReceipt('read', 'delivered'), 'read');
