@@ -25,7 +25,7 @@ export function LoadingScreen({ signIn=false, label='Opening chats', children })
       <Skeleton kind={signIn?'form':'list'} label={label} count={signIn?3:10}/>
       {children}
     </section>
-    {!signIn && <aside><Skeleton kind="messages" count={6} label="Preparing your inbox"/></aside>}
+    {!signIn && <aside aria-hidden="true"/>}
     {slow && <div className="sk-wait" role="status">{label}…
       {stalled && <button type="button" className="text-btn" onClick={()=>location.reload()}>Reload</button>}
     </div>}

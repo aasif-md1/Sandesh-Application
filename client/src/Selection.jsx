@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Check, Copy, CornerUpLeft, Forward, Loader2, Lock, Star, StarOff, Trash2, X } from 'lucide-react';
+import { Check, Copy, CornerUpLeft, Forward, Loader2, Lock, PencilLine, Star, StarOff, Trash2, X } from 'lucide-react';
+import { canEdit } from './MessageTiming.jsx';
 import { Modal, Avatar, copyText } from './ui.jsx';
 import { ForwardPicker, DeleteChoices } from './ChatTools.jsx';
 import { usePhoneBack } from './mobile.js';
@@ -9,7 +10,7 @@ import './selection.css';
 
 const countLabel = n => n === 1 ? '1 message' : n + ' messages';
 
-export function useMessageSelection({ msgs, stars, me, self, notify, reply, start, batch }) {
+export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit, start, batch }) {
   const [ids,setIds] = useState(() => new Set());
   const [dialog,setDialog] = useState(null);
   const [progress,setProgress] = useState(null);
@@ -114,6 +115,8 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, star
       {['forward','everyone'].includes(progress.kind) && progress.total>1 && <button onClick={cancel}>Stop</button>}
     </> : <>
       <button onClick={()=>setDialog('delete')}><Trash2/>Delete</button>
+      {rows.length===1 && edit && canEdit(rows[0],me._id) &&
+        <button className="pick-edit" onClick={()=>{ close(); edit(rows[0]); }}><PencilLine/>Edit</button>}
       <button className="pick-forward" onClick={()=>setDialog('forward')}><Forward/>Forward</button>
     </>}
   </div>;

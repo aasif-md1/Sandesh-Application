@@ -142,7 +142,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
     });
   }
 
-  async function recipients(room, state) {
+  async function recipients(room, state, isolated) {
     const base = '/rooms/' + room._id;
     const directory = await request(base + '/devices');
     const members = new Map(room.members.map(m => [m._id, m]));
@@ -157,7 +157,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
         await checkProof(key, binding(entry.uid, d), d.proof);
         if (targets.has(d.curve)) throw new Error('Duplicate device.');
         const slot = room._id + ':' + d.curve;
-        targets.set(d.curve, { uid: entry.uid, key, slot, session: state.preferred[slot] });
+        targets.set(d.curve, { uid: entry.uid, key, slot, session: isolated ? undefined : state.preferred[slot] });
       }
     }
     if (targets.get(state.curve)?.uid !== uid) throw new Error('This browser was unlinked.');
@@ -176,14 +176,14 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return targets;
   }
 
-  function seal(room, { text = '', image = null, voice = null, replyTo = null }) {
+  function seal(room, { text = '', image = null, voice = null, replyTo = null }, { editId, scheduled = false } = {}) {
     return lock(async () => {
       validateContent(text, image, voice);
       const local = await load();
       const { state } = local;
-      const peers = await recipients(room, state);
+      const peers = await recipients(room, state, scheduled);
       const roomId = room._id;
-      const messageId = hex(random(12));
+      const messageId = editId || hex(random(12));
       const context = [uid, roomId, messageId, replyTo, state.curve];
       const content = voice ? { text, image, voice } : { text, image };
       const raw = random(32);
@@ -200,13 +200,19 @@ export function createTransport(identity, pin, request, store = browserStore) {
             const { type, body } = JSON.parse(session.encrypt(JSON.stringify([...context, to, to64(raw)])));
             boxes.push({ to, session: id, type, body });
             state.sessions[id] = session.pickle();
-            state.preferred[peer.slot] = id;
+            if (!scheduled) state.preferred[peer.slot] = id;
           } finally { session.free(); }
         }
       } finally { raw.fill(0); account.free(); }
       const proof = await signature(identity.key, signed(context, boxes, ciphertext));
       // Commit the advanced chains before any packet can go on the wire.
-      await save(local, messageId, proof, content, roomId, uid, replyTo);
+      if (editId) {
+        // Stage an encrypted edit separately. A rejected edit must never
+        // overwrite the local original, even across a restart.
+        await save(local);
+        await store.setMany([[history(editId)+':edit', await pack(local.record.historyKey, [history(editId), proof],
+          { ...content, binding: contextOf(roomId,uid,replyTo) })]]);
+      } else await save(local, messageId, proof, content, roomId, uid, replyTo);
       return { roomId, messageId, replyTo, ciphertext, ratchet: { v: 2, device: state.curve, boxes, proof } };
     });
   }
@@ -219,9 +225,18 @@ export function createTransport(identity, pin, request, store = browserStore) {
       const key = await trustedKey(identity, row.sender, pin);
       if (!row.delivered) await checkProof(key, signed(context, boxes, row.ciphertext), proof);
       const cached = await store.get(history(row._id));
+      const { historyKey } = await store.get(scope);
+      const read = blob => unpack(historyKey, [history(row._id), proof], blob);
+      let verified;
       if (cached) {
-        const { historyKey } = await store.get(scope);
-        const { binding, ...content } = await unpack(historyKey, [history(row._id), proof], cached);
+        try { verified = await read(cached); }
+        catch (err) {
+          if (!row.editedAt || row.delivered) throw err;
+          // A new signed revision has a different authenticated proof.
+        }
+      }
+      if (verified) {
+        const { binding, ...content } = verified;
         // After delivery the authenticated local copy is authoritative. Never
         // display a cached message under a different room, sender or reply.
         if ((row.delivered || binding) && binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) {
@@ -237,6 +252,15 @@ export function createTransport(identity, pin, request, store = browserStore) {
       }
       const local = await load();
       const { state } = local;
+      const edited = row.editedAt && !row.delivered;
+      if (edited && sender === state.curve && row.sender._id === uid) {
+        const staged = await store.get(history(row._id)+':edit');
+        const {binding, ...content} = await read(staged);
+        if (binding !== contextOf(row.room, uid, row.replyTo?._id)) throw new Error('Edit context changed.');
+        await save(local,row._id,proof,content,row.room,uid,row.replyTo?._id);
+        await store.del(history(row._id)+':edit');
+        return content;
+      }
       const box = boxes?.find(b => b.to === state.curve);
       if (!box) return { inaccessible: true, text: 'Sync history from a linked device in Settings → Account', image: null };
       let account, inbound, session, plaintext;
@@ -265,6 +289,16 @@ export function createTransport(identity, pin, request, store = browserStore) {
         validateContent(content.text, content.image, content.voice);
         state.sessions[box.session] = session.pickle();
         state.preferred[row.room + ':' + sender] = box.session;
+        if (edited) {
+          const id = scope + ':organizer';
+          const blob = await store.get(id);
+          const flags = blob && await unpack(historyKey,id,blob);
+          if (flags?.[row.room]?.removed?.includes(row._id)) {
+            const removed = { text:'', image:null, removedHere:true };
+            await save(local,row._id,proof,removed,row.room,row.sender._id,row.replyTo?._id);
+            return removed;
+          }
+        }
         await save(local, row._id, proof, content, row.room, row.sender._id, row.replyTo?._id);
         return { text: content.text, image: content.image, ...(content.voice ? { voice: content.voice } : {}) };
       } finally { session?.free(); inbound?.free(); account?.free(); }
@@ -278,7 +312,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
     let after, skipped = 0;
     do {
       const page = await request('/me/delivery', { ...credentials, pull: true, after });
-      const saved = [];
+      const saved = [], revisions = {};
       for (const row of page.rows) {
         if (!running()) return skipped;
         try {
@@ -290,10 +324,11 @@ export function createTransport(identity, pin, request, store = browserStore) {
           const disk = await unpack(historyKey, [history(row._id), row.ratchet.proof], blob);
           if (disk.binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) { skipped++; continue; }
           saved.push(row._id);
+          if (row.editedAt) revisions[row._id] = row.ratchet.proof;
           if (!disk.removedHere) onSaved(row, content);
         } catch { skipped++; }
       }
-      if (saved.length && running()) await request('/me/delivery', { ...credentials, saved });
+      if (saved.length && running()) await request('/me/delivery', { ...credentials, saved, revisions });
       after = page.next;
     } while (after && running());
     return skipped;
@@ -453,10 +488,18 @@ export function createTransport(identity, pin, request, store = browserStore) {
   }
 
   function forget(id) {
-    return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id))]));
+    return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id)), store.del(history(id)+':edit')]));
   }
 
-  return { start, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
+  async function scheduledText({messageId,roomId,proof}) {
+    const { historyKey } = await store.get(scope);
+    const key = history(messageId);
+    const content = await unpack(historyKey,[key,proof],await store.get(key));
+    if (content.binding !== contextOf(roomId,uid,null)) throw new Error('Invalid schedule.');
+    return content.text;
+  }
+
+  return { start, scheduledText, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
     bindPhone: () => request('/me/delivery', { curve: device, token: deliveryToken, bindPhone: true }),
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

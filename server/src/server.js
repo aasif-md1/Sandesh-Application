@@ -9,6 +9,7 @@ import { Server } from 'socket.io';
 import { publishableKey } from './clerk.js';
 import { api } from './routes.js';
 import { previewEmail } from './verification-email.js';
+import { prepareSchedules, checkDue } from './scheduled.js';
 import { attachSockets } from './socket.js';
 import { useLocalStore, User, Room, Message, Session } from './models.js';
 
@@ -91,7 +92,9 @@ async function start() {
     await Promise.all([User, Room, Message, Session].map(model => model.init()));
     console.log('Connected to MongoDB.');
   }
+  await prepareSchedules();
   attachSockets(io);
+  if (!hosted) setInterval(()=>checkDue(io), 2500).unref();
   storageReady = true;
   if (!hosted) server.listen(Number(PORT), production ? '0.0.0.0' : '127.0.0.1', () => {
     console.log('Sandesh API listening on ' + server.address().port);
@@ -103,4 +106,5 @@ else start().catch(err => {
   process.exit(1);
 });
 
+export { io };
 export default server;

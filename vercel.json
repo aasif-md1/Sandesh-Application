@@ -6,6 +6,10 @@
   "buildCommand": "VITE_HOSTED=1 npm --prefix client run build && node server/src/verify-push.js",
   "outputDirectory": "client/dist",
   "functions": {
+    "api/due.mjs": {
+      "maxDuration": 60,
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "sandesh-due", "retryAfterSeconds": 120 }]
+    },
     "api/live.mjs": { "maxDuration": 300, "includeFiles": "client/public/apple-touch-icon.png" }
   },
   "rewrites": [

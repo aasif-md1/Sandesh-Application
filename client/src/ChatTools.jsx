@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { format } from 'date-fns';
 import {
   LockKeyhole, LockKeyholeOpen, Archive, ArchiveRestore, Bell, BellOff, Pin, PinOff, Mail, MailOpen, Star, StarOff,
-  ListChecks, Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
+  ListChecks, PencilLine, Copy, Trash2, CornerUpLeft, Forward, ArrowUpRight, BookOpen, Search, ChevronRight,
   Image as Photo, Link2, Mic, Loader2, X
 } from 'lucide-react';
 import { Modal, Avatar, copyText } from './ui.jsx';
@@ -46,7 +46,7 @@ export function DeleteChoices({ mine, self, close, removeHere, erase }) {
     </div>;
 }
 
-export function MessageOptions({ select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
+export function MessageOptions({ edit, select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
   const [deleting,setDeleting] = useState(false);
   const stage = self ? 'saved' : message.receipt || 'sent';
   return <Modal title={deleting ? 'Delete message?' : 'Message'} onClose={close}>
@@ -59,6 +59,7 @@ export function MessageOptions({ select, message, self, group, mine, starred, on
     </div>
     {deleting ? <DeleteChoices {...{mine,self,close,removeHere,erase}}/> : <div className="action-list">
       <button onClick={reply}><CornerUpLeft />Reply</button>
+      {edit && <button onClick={edit}><PencilLine />Edit message</button>}
       {message.text && <button onClick={async () => { if (await copyText(message.text, notify)) close(); }}><Copy />Copy text</button>}
       <button onClick={onStar}>{starred ? <StarOff /> : <Star />}{starred ? 'Remove star' : 'Star message'}</button>
       {select && <button onClick={select}><ListChecks />Select messages</button>}

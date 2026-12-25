@@ -2,6 +2,9 @@ import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, chan
 import { LoadingScreen, Skeleton, LoadError } from './Loading.jsx';
 import { coalesce, historyEdges, nextCursor, readHistory } from './historyLoading.js';
 import { wallStyle } from './wallpaper.js';
+import './wallpapers.css';
+import { CalendarClock } from 'lucide-react';
+import { canEdit, ScheduleBar, TimingDialog, useSchedule } from './MessageTiming.jsx';
 import { SidePanel, WallpaperLink } from './SidePanel.jsx';
 import { historySync } from './sync.js';
 import { useDriveBackup } from './DriveBackup.jsx';
@@ -221,6 +224,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [typing, setTyping] = useState({});
   const [online, setOnline] = useState(new Set());
   const [wall, setWall] = useState(null);
+  const wallRequest = useRef(0);
   const [prefs, setPrefs] = useState({});
   const [started, setStarted] = useState(false);
   useEffect(() => {
@@ -340,12 +344,14 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   };
   const drive = useDriveBackup({ identity, transport, email: me.email, started, refresh: refreshHistory, notify });
   const readWall = async id => {
+    const request = ++wallRequest.current;
     try {
       const value = await transport.wallpaper(id);
-      if (ref.current.active === id) setWall({ id, value });
+      if (request === wallRequest.current && ref.current.active === id) setWall({ id, value });
     } catch { notify('Could not load the wallpaper on this device.'); }
   };
   const saveWall = async value => {
+    ++wallRequest.current;
     const id = active;
     setModal(null);
     try {
@@ -504,6 +510,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         const entries = new Map(current.map(m => [m._id, m]));
         for (const item of data) {
           const id = item._id;
+          const cached = entries.get(id);
+          if (!item.deleted && (cached?.deleted || (cached?.editedAt && (!item.editedAt || cached.editedAt > item.editedAt)))) continue;
           if (item.sender?._id === me._id && !item.deleted) {
             const previous = newerReceipt(entries.get(id)?.receipt, recentReceipts.current.get(id));
             entries.set(id, { ...item, receipt: newerReceipt(previous, item.receipt) });
@@ -531,6 +539,57 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     }
   }, !cursor), []);
 
+  const showEdit = (row,content) => {
+    setMsgs(all => {
+      const list = all[row.room];
+      if (!list || tombstones.current.has(row._id)) return all;
+      return {...all,[row.room]:list.map(m => {
+        if (m._id !== row._id || m.deleted || m.removedHere || m.editedAt > row.editedAt) return m;
+        return {...m, text:content.text, localProof:row.ratchet.proof, editedAt:row.editedAt, inaccessible:false};
+      })};
+    });
+  };
+  const submitTiming = async (room,draft,{original,text,sendAt,cancel}) => {
+    const roomId = room._id;
+    const check = () => {
+      if (!alive.current || ref.current.active !== roomId || !socket.connected || socket.auth?.uid !== identity.uid)
+        throw new Error('Reconnect and open this chat to try again.');
+    };
+    check();
+    const request = async (event,data) => {
+      check();
+      let ack;
+      try { ack = await socket.timeout(20000).emitWithAck(event,data); }
+      catch { throw new Error('No confirmation yet. Check this chat before trying again.'); }
+      if (!ack?.ok) throw new Error(ack?.error || 'Could not save changes. Please try again.');
+      return ack;
+    };
+    if (cancel) {
+      await request('schedule:cancel',{roomId,messageId:cancel});
+      await transport.forget(cancel).catch(()=>{});
+      notify('Removed from scheduled messages');
+      return;
+    }
+    if (pending.current.has(roomId) || queues.current.has(roomId)) throw new Error('Wait for your last message to finish sending.');
+    if (original && !canEdit(original,me._id)) throw new Error('The 15-minute edit window has closed.');
+    let packet;
+    try {
+      packet = await transport.seal(room,{text,replyTo:original?.replyTo?._id || null},
+        original ? {editId:original._id} : {scheduled:true});
+    } catch { throw new Error('Could not encrypt this message. Check the connection and linked devices.'); }
+    if (original) {
+      const {editedAt} = await request('message:edit',{packet,previous:original.localProof});
+      const row = {...original, room:roomId, ratchet:packet.ratchet, ciphertext:packet.ciphertext, delivered:false, editedAt};
+      showEdit(row,{text});
+      await transport.open(row).catch(()=>refreshHistory());
+      drive.schedule();
+      notify('Message edited');
+    } else {
+      await request('message:schedule',{packet,sendAt});
+      setDrafts(all=>all[roomId]===draft ? {...all,[roomId]:{}} : all);
+      notify('Scheduled for '+format(new Date(sendAt),'d MMM · HH:mm'));
+    }
+  };
   const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
   const updatePending = (key,patch) => setOutbox(all => patch
     ? all.map(m => m.key === key ? {...m,...patch} : m)
@@ -667,9 +726,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       const incoming = [];
       const reopen = new Set();
       try {
-        const skipped = await transport.receive(row => {
+        const skipped = await transport.receive((row,content) => {
           if (tombstones.current.has(row._id)) return;
           changed = true;
+          if (row.editedAt) { showEdit(row,content); return; }
           if (android && !ref.current.settings.keepArchived && row.sender._id !== me._id
             && ref.current.prefs[row.room]?.archived) reopen.add(row.room);
           if (row.sender._id !== me._id && (document.hidden || ref.current.active !== row.room)
@@ -1124,6 +1184,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             room={room}
             me={me}
             msgs={visible}
+            transport={transport}
+            submitTiming={payload=>submitTiming(room,drafts[active],payload)}
             outbox={outbox.filter(m => m.room === active)}
             discardPending={key => setOutbox(all => all.filter(m => m.key !== key))}
             onAway={away => {
@@ -1164,7 +1226,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             notify={notify}
             onZoomImage={(src) => setLightbox(src)}
           />
-        ) : loading ? <Skeleton kind="messages" count={5} label="Preparing inbox"/> : roomError ?
+        ) : loading ? <div className="empty"><Logo size={52}/></div> : roomError ?
           <div className="empty"><Logo size={52}/></div> : (
           <div className="empty">
             {privateList ? <><Lock size={32}/><h2>Locked chats</h2><p>Select a chat to read it here.</p></> : <>
@@ -1258,6 +1320,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
 }
 
 function Pane({
+  transport, submitTiming,
   room,
   me,
   msgs,
@@ -1303,6 +1366,8 @@ function Pane({
   const [gallery, setGallery] = useState(false);
   const recent = useMemo(() => (gallery || camera) ? (msgs || []).filter(m => !m.deleted && m.image).slice(-9).reverse() : [], [gallery, camera, msgs]);
 
+  const [timing,setTiming] = useState(null);
+  const schedule = useSchedule(socket,room._id,transport);
   const [actionId, setActionId] = useState(null);
   const [library, setLibrary] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -1533,6 +1598,7 @@ function Pane({
   const byId = useMemo(() => new Map(msgs?.map(m => [m._id, m])), [msgs]);
 
   const pick = useMessageSelection({msgs,stars,me,self:v.self,notify,reply:chooseReply,batch,
+    edit: message=>setTiming({mode:'edit',message}),
     start:() => {
       ta.current?.blur();
       setEmoji(false);
@@ -1636,6 +1702,7 @@ function Pane({
             )}
 
             <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, HH:mm')}>
+              {!m.deleted && m.editedAt && <small className="edited-label" title={format(new Date(m.editedAt),'d MMM, HH:mm')}>Edited</small>}
               {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
               {available ? <button type="button" className="bubble-meta" onClick={options}
                 aria-haspopup="dialog" aria-label={[format(d, 'HH:mm'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
@@ -1653,7 +1720,7 @@ function Pane({
 
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
-    off: !!(v.self || me.hideActivity || covered || pick.active || reconnecting || library || action || photos || camera || gallery) });
+    off: !!(v.self || me.hideActivity || covered || timing || pick.active || reconnecting || library || action || photos || camera || gallery) });
   const erase = () => {
     setActionId(null);
     if (!socket.connected) return notify('Reconnect before deleting.');
@@ -1674,7 +1741,10 @@ function Pane({
       </Suspense>
 
       {pick.overlay}
+      {timing && <TimingDialog timing={timing} items={schedule.items} close={()=>setTiming(null)}
+        submit={async payload=>{try { await submitTiming(payload); } finally { if (!payload.original) schedule.load(); }}}/>}
       {action && !action.deleted && <MessageOptions select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
+        edit={canEdit(action,me._id) && !recording ? ()=>{setActionId(null);setTiming({mode:'edit',message:action});} : null}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
         removeHere={() => {
           setActionId(null);
@@ -1747,7 +1817,9 @@ function Pane({
             {paging ? <><Loader2 size={15} className="spin"/> Loading earlier messages…</> : <><ChevronUp size={16}/> Load earlier messages</>}
           </button>
         )}
-        {!msgs && !historyError && <Skeleton kind="messages" count={6} label="Loading messages"/>}
+        {!msgs && !historyError && <div className="thread-loading" role="status">
+          <Loader2 className="spin" size={15}/> Loading messages…
+        </div>}
         {historyError && <LoadError message={historyError} retry={onRetry}/>}
         {msgs?.length === 0 && !outbox.length && !outgoingVoice && <div className="none">{v.self
           ? 'Keep notes, photos and voice messages here for yourself.' : 'Send the first message'}</div>}
@@ -1779,6 +1851,7 @@ function Pane({
 
       {/* Composer Footer */}
       <footer className="composer">{pick.footer || <>
+        {!recording && <ScheduleBar items={schedule.items} open={()=>setTiming({mode:'list'})}/>}
         {away && <button className={'latest' + (unseen ? ' with-count' : '')} aria-label={unseen ? unseen+' new '+(unseen === 1 ? 'message' : 'messages')+'. Jump to latest' : 'Jump to latest'}
           onMouseDown={e => e.preventDefault()} onClick={() => {
             closeFind();
@@ -1906,6 +1979,11 @@ function Pane({
             placeholder={pendingImg ? 'Add a caption…' : 'Write a message'}
           />
 
+          {text.trim() && !pendingImg && !voice && !reply && !preparing && !recording &&
+            <button type="button" className="ib" aria-label="Schedule message" title="Schedule message"
+              disabled={waiting || sending} onClick={()=>{setEmoji(false);setTiming({mode:'schedule',text});}}>
+              <CalendarClock size={21} strokeWidth={1.7}/>
+            </button>}
           {text.length >= 1800 && <small className="remaining">{2000 - text.length}</small>}
           {!text.trim() && !pendingImg && !voice && !preparing && <button type="button" className="ib"
             aria-label="Open camera" title="Camera" disabled={sending || !!outbox.find(m=>!m.failed)}

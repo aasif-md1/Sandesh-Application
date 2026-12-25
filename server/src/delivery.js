@@ -7,13 +7,18 @@ import { validId, presentMessage, receiptStage } from './media.js';
 
 // Remove a recipient only on durable receipt or explicit withdrawal from
 // the device/room. Mongo rechecks the predicate under the document lock.
-export async function settle(targets, { ids, room, savedBy } = {}) {
+export async function settle(targets, { ids, room, savedBy, revisions } = {}) {
   if (!targets.length || ids?.length === 0) return;
+  // A delayed ACK for a previous version cannot remove the replacement.
+  const match = ids && { $or: ids.map(id => ({
+    _id: localMode ? id : new Types.ObjectId(id),
+    ...(savedBy && (revisions?.[id] ? { 'ratchet.proof': revisions[id] } : { editedAt: { $exists: false } }))
+  })) };
   if (localMode) {
-    return Message.settle(targets, ids ? { $or: ids.map(_id => ({ _id })) } : room ? { room } : {}, savedBy);
+    return Message.settle(targets, match || (room ? { room } : {}), savedBy);
   }
   const filter = { pending: { $in: targets }, deleted: { $ne: true } };
-  if (ids) filter._id = { $in: ids.map(id => new Types.ObjectId(id)) };
+  if (ids) Object.assign(filter, match);
   if (room) filter.room = new Types.ObjectId(room);
   // One atomic update also handles racing final receipts and repeated ACKs.
   const complete = { $eq: [{ $size: '$pending' }, 0] };
@@ -62,9 +67,11 @@ export async function confirmViews(io, uid, room, ids) {
 }
 
 export async function delivery(req, res) {
-  const { curve, token, saved = [], pull = false, after } = req.body ?? {};
+  const { curve, token, saved = [], pull = false, after, revisions = {} } = req.body ?? {};
   if (!curveId(curve) || typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) ||
       !Array.isArray(saved) || saved.length > 40 || !saved.every(validId) ||
+      !revisions || typeof revisions !== 'object' || Array.isArray(revisions) ||
+      !Object.entries(revisions).every(([id,value]) => saved.includes(id) && typeof value === 'string' && value.length <= 1024) ||
       typeof pull !== 'boolean' || (after != null && (!validId(after.id) ||
         typeof after.at !== 'string' || !Number.isFinite(Date.parse(after.at))))) {
     return res.status(400).json({ message: 'Invalid delivery request.' });
@@ -78,7 +85,7 @@ export async function delivery(req, res) {
   if (req.body.bindPhone === true && req.phoneCurve !== curve) await bindPhone(req.sessionId, curve);
   if (saved.length) {
     const candidates = await Message.find({ ...matchingIds(saved), pending: target, waitingFor: req.uid }).select('_id').lean();
-    await settle([target], { ids: saved, savedBy: req.uid });
+    await settle([target], { ids: saved, savedBy: req.uid, revisions });
     await notifyAuthors(req.app.get('io'), candidates);
   }
   if (!pull) return res.json({ ok: true });

@@ -140,8 +140,10 @@ export function runChatTests(mongo) {
     const keys = new Map();
     const transports = new Map();
     const stores = new Map();
+    const deliveryAuth = new Map();
     async function link(user, data = new Map()) {
       const engine = createTransport(keys.get(user._id), pin, async (path, body, method) => {
+        if (path === '/me/delivery' && body.pull) deliveryAuth.set(body.curve,{curve:body.curve,token:body.token});
         const { status, result } = await request(path, user, body, method);
         if (status >= 400) throw new Error(path + ' ' + status + ' ' + result?.message);
         return result;
@@ -648,6 +650,39 @@ export function runChatTests(mongo) {
       assert.deepEqual(parts(text).filter(p => p.href).map(p => p.href), ['https://example.org/map']);
       assert.equal(parts(text).map(p => p.text).join(''), text);
     });
+    await t.test('editing preserves the message ID and protects the original until an edit succeeds', async () => {
+      const sender = transports.get(bob);
+      const original = await sender.seal(dm,{text:'Meet at four'});
+      const incoming = announcement(a,alice);
+      assert.ok((await send(b,'message:send',original)).ok);
+      const [first] = await incoming;
+      assert.equal((await readAs(alice,first)).text,'Meet at four');
+      await sender.receive();
+      await transports.get(alice).receive();
+      const packet = await sender.seal(dm,{text:'Meet at five'},{editId:first._id});
+      const edit = {packet, previous:first.ratchet.proof};
+      assert.ok((await send(a,'message:edit',edit)).error);
+      assert.equal((await sender.open(first)).text,'Meet at four');
+      const update = announcement(a,alice);
+      const ack = await send(b,'message:edit',edit);
+      assert.ok(ack.ok,ack.error);
+      const [row] = await update;
+      assert.equal(row.createdAt,first.createdAt);
+      assert.equal(row._id,first._id);
+      assert.equal(row.editedAt,ack.editedAt);
+      const oldAck = { ...deliveryAuth.get(transports.get(alice).device), saved:[first._id] };
+      assert.equal((await request('/me/delivery',alice,oldAck)).status,200);
+      const pending = await request('/me/delivery',alice,{...oldAck,saved:[],pull:true});
+      assert.ok(pending.result.rows.some(m=>m._id===first._id && m.ratchet.proof===packet.ratchet.proof));
+      assert.equal((await readAs(alice,row)).text,'Meet at five');
+      assert.equal((await sender.open(row)).text,'Meet at five');
+      assert.ok((await send(b,'message:edit',edit)).error);
+      await sender.receive();
+      await transports.get(alice).receive();
+      const page = await request('/rooms/'+dm._id+'/messages',alice);
+      assert.equal(page.result.find(m=>m._id===first._id).delivered,true);
+      assert.equal((await readAs(alice,page.result.find(m=>m._id===first._id))).text,'Meet at five');
+    });
     await t.test('a full length text round-trips once and can be deleted locally by the sender', async () => {
       const text = 'संदेश '.repeat(333) + 'OK';
       assert.equal(text.length,2000);
@@ -866,6 +901,38 @@ export function runChatTests(mongo) {
       c.disconnect();
     });
 
+    await t.test('encrypted scheduling stays private, allows cancellation and delivers once after ordinary messages', async () => {
+      const sender = transports.get(bob);
+      const roomId = dm._id;
+      const packet = await sender.seal(dm,{text:'Only at the chosen time'},{scheduled:true});
+      const another = await sender.seal(dm,{text:'Cancel this'},{scheduled:true});
+      const sendAt = Date.now()+6800;
+      const entry = {packet,sendAt};
+      assert.ok((await send(b,'message:schedule',{packet,sendAt:Date.now()-1})).error);
+      assert.ok((await send(b,'message:schedule',entry)).ok);
+      assert.ok((await send(b,'message:schedule',{packet:another,sendAt})).ok);
+      const scheduled = await send(b,'schedule:list',{roomId});
+      assert.equal(scheduled.items.length,2);
+      const item = scheduled.items.find(m=>m.messageId===packet.messageId);
+      assert.equal(await sender.scheduledText(item),'Only at the chosen time');
+      assert.equal(item.packet,undefined);
+      assert.deepEqual((await send(a,'schedule:list',{roomId})).items,[]);
+      const cancel={roomId,messageId:another.messageId};
+      assert.ok((await send(a,'schedule:cancel',cancel)).error);
+      assert.ok((await send(b,'schedule:cancel',cancel)).ok);
+      const inbox=async()=> (await request('/rooms/'+roomId+'/messages',alice)).result;
+      assert.equal((await inbox()).some(m=>m._id===packet.messageId),false);
+      const immediate = await sender.seal(dm,{text:'This comes first'});
+      assert.ok((await send(b,'message:send',immediate)).ok);
+      await transports.get(alice).receive();
+      await new Promise(resolve=>setTimeout(resolve, Math.max(0,sendAt-Date.now()+550)));
+      const after = await inbox();
+      const matches = after.filter(m=>m._id===packet.messageId);
+      assert.equal(matches.length,1);
+      assert.ok(Date.parse(matches[0].createdAt)>=sendAt);
+      assert.equal(after.some(m=>m._id===another.messageId),false);
+      assert.equal((await readAs(alice,matches[0])).text,'Only at the chosen time');
+    });
     await t.test('Gmail OTP binds a browser, enforces attempts and rejects expired or superseded codes', async () => {
       const login = email => ({ mode: 'login', email });
       assert.equal((await request('/auth/otp/send', null, login('user@other.org'))).status, 400);

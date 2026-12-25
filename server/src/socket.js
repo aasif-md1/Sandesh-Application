@@ -5,7 +5,8 @@ import { readSession } from './auth.js';
 import { curveId, validateEnvelope } from './encryption.js';
 import { receiptStage, validId } from './media.js';
 import { confirmViews } from './delivery.js';
-import { wakePhones } from './push.js';
+import { publishMessage } from './publish.js';
+import { scheduleMessage, listScheduled, cancelScheduled, checkDue } from './scheduled.js';
 
 const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
 const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
@@ -33,6 +34,7 @@ export async function liveSnapshot(io, uid, { roomId, ids = [], curve }) {
       (ids.length && !validId(roomId)) || (curve != null && !curveId(curve))) {
     return { error: 'Invalid status request.' };
   }
+  checkDue(io);
   const rooms = await Room.find({ members: uid }).select('members');
   const peers = [...new Set(rooms.flatMap(r => r.members.map(String)))];
   const allowed = ids.length && rooms.some(r => String(r._id) === roomId);
@@ -125,7 +127,7 @@ export function attachSockets(io) {
             used = { start: Date.now(), actions: 0, chunks: 0, sends: 0, large: 0 };
             usage.set(uid, used);
           }
-          if ((event === 'sync:chunk' ? ++used.chunks > 600 : ++used.actions > 100) || (event === 'message:send' &&
+          if ((event === 'sync:chunk' ? ++used.chunks > 600 : ++used.actions > 100) || (['message:send','message:edit','message:schedule'].includes(event) &&
             (++used.sends > 25 || (payload?.ciphertext?.length > 50000 && ++used.large > 4)))) {
             return ack({ error: 'Please slow down and try again.' });
           }
@@ -151,44 +153,35 @@ export function attachSockets(io) {
       return liveSnapshot(io, uid, payload);
     });
 
-    handle('message:send', async payload => {
-      const { roomId, messageId, ciphertext, replyTo } = payload;
-      if (!has(roomId) || !validId(messageId) || typeof ciphertext !== 'string') {
-        return { error: 'An encrypted message is required.' };
+    handle('message:send', payload => publishMessage(io, uid, payload, has));
+    handle('message:schedule', payload => scheduleMessage(io, uid, payload, has));
+    handle('schedule:list', ({roomId}) => listScheduled(uid, roomId, has));
+    handle('schedule:cancel', data => cancelScheduled(io, uid, data));
+
+    handle('message:edit', async ({ packet, previous }) => {
+      const { roomId, messageId } = packet || {};
+      if (!validId(messageId) || !has(roomId) || typeof previous !== 'string' || !previous ||
+          typeof packet.ciphertext !== 'string' || packet.ciphertext.length > 32000) return { error: 'Invalid edit.' };
+      const original = await Message.findById(messageId);
+      if (!original || String(original.sender) !== uid || String(original.room) !== roomId || original.deleted ||
+          original.ratchet?.v !== 2 || original.ratchet.proof !== previous ||
+          (original.replyTo ? String(original.replyTo) : null) !== (packet.replyTo ?? null)) {
+        return { error: 'This message changed. Reopen it to edit the latest version.' };
       }
       const room = await Room.findOne({ _id: roomId, members: uid }).populate('members', 'publicKey devices');
-      if (!room || !await validateEnvelope(uid, room, payload)) {
-        return { error: 'Could not verify the message or recipients. Refresh the chat and try again.' };
+      if (!room || room.members.some(m => new Date(room.joinedAt?.get(String(m._id)) || 0) > new Date(original.createdAt)) ||
+          packet.ratchet?.proof === previous || !await validateEnvelope(uid, room, packet)) {
+        return { error: 'The chat or its devices changed. Refresh and try again.' };
       }
-      if (replyTo != null) {
-        const reply = await Message.findById(replyTo);
-        const joined = room.joinedAt?.get(uid);
-        if (!reply || reply.deleted || String(reply.room) !== roomId ||
-            (joined && new Date(reply.createdAt) < new Date(joined))) {
-          return { error: 'Original message unavailable.' };
-        }
-      }
-      if (!has(roomId)) return { error: 'Chat unavailable.' };
-      // Freeze the addressed devices. A later link gets history only through
-      // an approved device-to-device transfer.
+      const editedAt = new Date();
+      if (editedAt - new Date(original.createdAt) > 15 * 60000) return { error: 'The 15-minute edit window has closed.' };
       const pending = room.members.flatMap(m => m.devices.map(d => m._id + ':' + d.curve));
-      const others = room.members.map(m => String(m._id)).filter(id => id !== uid);
-      const m = await Message.create({ pending, _id: messageId, room: roomId, sender: uid, ciphertext,
-        ...(others.length && { waitingFor: others, unseenBy: [...others] }),
-        ratchet: payload.ratchet, replyTo: replyTo || undefined });
-      const last = { messageId, text: 'Encrypted message', at: m.createdAt, by: uid };
-      const members = room.members.map(m => String(m._id));
-      const result = await Room.updateOne({ _id: roomId, members: { $all: members, $size: members.length } },
-        { $set: { last, ['reads.' + uid]: m.createdAt } });
-      if (!result.matchedCount) {
-        await Message.deleteMany({ _id: m.id, room: roomId });
-        return { error: 'Chat unavailable.' };
-      }
-      // The cross-worker adapter persists broadcasts briefly. Never put a
-      // message envelope there. Each browser pulls its authenticated queue.
+      const changed = await Message.findOneAndUpdate({
+        _id: messageId, room: roomId, sender: uid, deleted: { $ne:true }, 'ratchet.proof': previous
+      }, { $set: { pending, editedAt, delivered:false, ciphertext:packet.ciphertext, ratchet:packet.ratchet } });
+      if (!changed) return { error: 'This message was changed or deleted.' };
       io.to('room:' + roomId).emit('message:available', { roomId, messageId });
-      wakePhones(others, pending).catch(e => console.warn('Phone wake unavailable', e.status || 'network'));
-      return { ok: true, createdAt: m.createdAt };
+      return { ok:true, editedAt };
     });
 
     handle('message:delete', async ({ messageId }) => {

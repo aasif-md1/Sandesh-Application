@@ -10,6 +10,11 @@
 .pick-footer button { background:var(--panel2); color:#b53042; }
 [data-theme=dark] .pick-footer button { color:#ffb3bd; }
 .pick-footer button.pick-forward { background:var(--ink); color:var(--panel); }
+.pick-footer button.pick-edit { color:var(--ink); }
+@media (max-width:375px) {
+  .pick-footer:has(.pick-edit) { gap:5px; }
+  .pick-footer:has(.pick-edit) button { font-size:13px; padding:4px; gap:4px; }
+}
 .pick-destination { gap:12px; text-align:left; padding:9px 0 14px; color:var(--tx); }
 .pick-destination b { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pick-destination > span:last-child { color:var(--ink); font-weight:650; font-size:13px; }

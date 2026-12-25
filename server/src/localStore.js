@@ -474,3 +474,18 @@ export const LocalMessage = {
     return { deletedCount: initial - store.messages.length };
   }
 };
+
+// The development store is single-process. All schedule changes are synchronous.
+export function localScheduled(filter, update) {
+  const jobs = store.scheduled ??= [];
+  const rows = jobs.filter(row => matches(row,filter));
+  if (!update) return structuredClone(rows);
+  if (update.insert) {
+    if (rows.length) throw new Error('Already scheduled');
+    jobs.push(update.insert);
+  } else if (!rows.length) return null;
+  else if (update.remove) jobs.splice(jobs.indexOf(rows[0]),1);
+  else Object.assign(rows[0], update.set);
+  persist();
+  return structuredClone(rows[0] || update.insert);
+}

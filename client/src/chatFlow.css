@@ -1,6 +1,12 @@
 .main .msgs { overflow-x:hidden; overscroll-behavior-y:contain; overflow-anchor:none; }
 .main .msgs .older { display:flex; align-items:center; gap:5px; min-height:34px; margin:8px auto; }
 .main .msgs .load-error { flex-shrink:0; }
+.main .msgs .thread-loading {
+  display:flex; align-items:center; gap:7px; width:max-content; margin:14px auto;
+  background:var(--panel); color:var(--ink); padding:7px 13px; border-radius:20px;
+  font-size:12px; box-shadow:0 1px 6px #12332312; animation:thread-wait 0s .35s both;
+}
+@keyframes thread-wait { from { visibility:hidden; } to { visibility:visible; } }
 .shell .panel-wait { position:absolute; inset:0 auto 0 0; width:min(100%,430px); background:var(--panel); z-index:15; padding:26px 12px; }
 .main .panel-wait { width:100%; overflow:hidden; }
 .shell .toast {
