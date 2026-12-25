@@ -1,3 +1,4 @@
+import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { UserRound, Mail, BadgeCheck, LockKeyhole, Loader2, ArrowRight, Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { retireLegacyAccounts } from './retireLegacyAccounts.js';
@@ -96,7 +97,7 @@ export function AuthForm({ onAuth, provider, mode, setMode }) {
       const { data } = await api.post('/auth/browser', proof);
       onAuth(data.user, password);
     } catch (e) {
-      setErr(e.isAxiosError ? errMsg(e) : 'Check your username and password. On a new browser, sign in with a Gmail code first.');
+      setErr(e.isAxiosError ? errMsg(e) : 'Check your username and password, or sign in with a Gmail code.');
     } finally { setBusy(false); }
   }
 
@@ -153,13 +154,13 @@ export function AuthForm({ onAuth, provider, mode, setMode }) {
           <header className="authcard-head"><h2>Link your account</h2>
             <p>Gmail verified. Confirm your old Sandesh password once to keep your chats. This replaces your previous sign-in.</p>
           </header>
-          <form onSubmit={e => { e.preventDefault(); verify({ legacyPassword: e.currentTarget.elements.old.value }); }}>
+          <CredentialForm clearError={()=>setErr('')} onSubmit={e => { e.preventDefault(); verify({ legacyPassword: e.currentTarget.elements.old.value }); }}>
             <label className="lbl">Old Sandesh password
               <input className="inp" name="old" type="password" autoComplete="current-password" required maxLength={72}/>
             </label>
-            {err && <p role="alert" className="err">{err}</p>}
+            <CredentialWarning>{err}</CredentialWarning>
             <button className="cta" disabled={busy}>Link account</button>
-          </form>
+          </CredentialForm>
         </> : delivery ? <CodeForm key={delivery.expires} email={email} delivery={delivery} onResend={() => send(true)}
           onVerify={verify} busy={busy} error={err} clearError={() => setErr('')}
           onEdit={() => reset(mode)} recovery={recovery}/> : <>
@@ -167,7 +168,7 @@ export function AuthForm({ onAuth, provider, mode, setMode }) {
             <h2>{create ? 'Create your account' : link ? 'Link old account' : recovery ? 'Reset password' : passwordLogin ? 'Welcome back' : 'Sign in with Gmail'}</h2>
             <p>{link ? 'Use your original Sandesh username and verify your Gmail.' : recovery ? 'Enter your registered Gmail to verify your account and set a new password on this browser.' : passwordLogin ? 'Use the password you set on this browser.' : 'We’ll send a 6-digit code to your Gmail address.'}</p>
           </header>
-          <form onSubmit={e => { e.preventDefault(); passwordLogin ? signIn() : send(); }}>
+          <CredentialForm clearError={()=>setErr('')} onSubmit={e => { e.preventDefault(); passwordLogin ? signIn() : send(); }}>
             {(create || link || passwordLogin) && <div className="auth-input">
               <label htmlFor="username">Username</label>
               <div className="field">
@@ -207,12 +208,12 @@ export function AuthForm({ onAuth, provider, mode, setMode }) {
               {create && <small className="auth-note">Use 12+ characters for this browser. Never enter your Google password.</small>}
             </div>}
             {(create || passwordLogin) && <RememberBrowser disabled={busy}/>}
-            {err && <p className="err" role="alert">{err}</p>}
+            <CredentialWarning>{err}</CredentialWarning>
             {provider && !passwordLogin && <div id="clerk-captcha"/>}
             <button className="cta" disabled={busy || (create && !reserved?.reservation)}>
               {busy ? <Loader2 className="spin" size={19} aria-label={passwordLogin ? "Signing in" : "Sending code"}/> : <>{create ? 'Continue' : passwordLogin ? 'Sign in' : 'Send verification code'} <ArrowRight size={18}/></>}
             </button>
-          </form>
+          </CredentialForm>
           {passwordLogin && <>
             <div className="login-divider">or</div>
             <button type="button" className="gmail-login" disabled={busy} onClick={() => reset('login')}><Mail size={18}/>Sign in with a Gmail code</button>

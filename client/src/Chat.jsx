@@ -14,7 +14,7 @@ import { arrivals, queueForRoom, visibleHistory } from './chatFlow.js';
 import './chatFlow.css';
 import { pin } from './vault.js';
 import { SafetyNumbers } from './Encryption.jsx';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, Camera, Bell, BellOff, Pin as PinIcon, Ellipsis, Star, FolderOpen, ArrowDown, Sun, Moon,
   MessagesSquare,
@@ -132,6 +132,60 @@ const noStars = [];
 const scrollMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 const day = (d) => (isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'd MMMM yyyy'));
 const short = (d) => (isToday(d) ? format(d, 'HH:mm') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
+
+const typingNames = (r,typing,me) => Object.keys(typing || {})
+  .filter(u => u !== me._id)
+  .map(u => r.members.find(m => m._id === u)?.name.split(' ')[0])
+  .filter(Boolean);
+
+// A keystroke updates the active draft. It shouldn't reformat dates, rebuild
+// avatars or calculate previews for every other conversation.
+const ChatLine = memo(function ChatLine({r,me,flags={},selected,draft,previews,typing,online,open,search,setOptions}) {
+  const v=view(r,me);
+  const t=flags.locked ? [] : typingNames(r,typing,me);
+  const isOn=!v.self && v.peer && online.has(v.peer._id);
+  return (
+    <div className="chat-line">
+      <button
+        onKeyDown={e => {
+          if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
+          e.preventDefault();
+          const line = e.currentTarget.parentElement;
+          const sibling = e.key === 'ArrowDown' ? line.nextElementSibling : line.previousElementSibling;
+          if (sibling?.querySelector('.ritem')) sibling.querySelector('.ritem').focus();
+          else if (e.key === 'ArrowUp') search.current.focus();
+        }}
+        aria-current={selected ? 'true' : undefined}
+        onContextMenu={e => { e.preventDefault(); setOptions(r._id); }}
+        className={`ritem ${selected ? 'on' : ''}`}
+        onClick={() => open(r._id)}
+      >
+        <Avatar name={v.self ? me.name : v.title} color={v.color} avatar={v.avatar} online={isOn} />
+      <span className="rmid">
+          <b><span dir="auto">{v.title}</span>{flags.muted && <BellOff size={13} aria-label="Muted" />}{flags.pinned && <PinIcon size={13} aria-label="Pinned" />}</b>
+          <small className={t.length ? 'typ' : ''}>
+            {flags.locked ? <span className="private-label"><Lock size={12}/> Locked chat</span>
+              : flags.removed?.includes(r.last?.messageId) ? 'Deleted on this device'
+              : t.length
+              ? 'typing…'
+              : !previews && r.last ? 'Message preview hidden'
+              : (draft?.text || draft?.image || draft?.voice)
+              ? <span className="draft">Draft · {previews ? preview(draft) : ''}</span>
+              : r.last?.text
+              ? `${r.last.by === me._id ? 'You: ' : ''}${r.last.text}`
+              : v.self ? 'Message yourself' : 'No messages yet'}
+          </small>
+        </span>
+      <span className="rend">
+          {r.last?.at && <time>{short(new Date(r.last.at))}</time>}
+          {r.unread > 0 ? <em className={flags.muted ? 'quiet' : ''}>{r.unread > 99 ? '99+' : r.unread}</em>
+            : flags.unread && <i className="reminder" aria-label="Marked unread" />}
+        </span>
+      </button>
+      <button className="chat-more" aria-label={'Options for ' + v.title} onClick={() => setOptions(r._id)}><Ellipsis size={17} /></button>
+    </div>
+  );
+});
 
 export default function Chat({ identity, me, setMe, settings, setSettings, onLogout, onLock }) {
   const transport = useMemo(() => createTransport(identity, pin, async (url, data, method = data ? 'POST' : 'GET') =>
@@ -452,7 +506,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     if (media || original?.voice || original?.image || !original?.text?.trim())
       return transmit(id,media,first,original,reply);
     if (!socket.connected) return notify('Reconnect to send. Your draft is still here.');
-    const entry = {key:crypto.randomUUID(),room:id,text:original.text.trim(),quote:reply};
+    const entry = {key:crypto.randomUUID(),room:id,text:original.text.trim(),quote:reply,createdAt:new Date().toISOString()};
     setOutbox(all => [...all,entry]);
     setDrafts(all => ({...all,[id]:{}}));
     setReply(null);
@@ -839,11 +893,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     if (roomPanel && !room) setModal(null);
   }, [roomPanel, room]);
   const togglePanel = name => setModal(old => old === name ? null : name);
-  const names = (r) =>
-    Object.keys(typing[r._id] || {})
-      .filter((u) => u !== me._id)
-      .map((u) => r.members.find((m) => m._id === u)?.name.split(' ')[0])
-      .filter(Boolean);
+  const names = r => typingNames(r,typing[r._id],me);
+  const latestOpen=useRef(open);
+  useLayoutEffect(()=>{ latestOpen.current=open; });
+  const openFromList=useCallback(id=>latestOpen.current(id),[]);
   if (deviceError && modal === 'settings') return <div className="device-settings">
     <Settings accountOnly me={me} setMe={setMe} device={transport.device} unlink={transport.unlink}
       s={settings} set={setSettings} notify={message => setDeviceError(message)}
@@ -963,53 +1016,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
               <Lock size={18}/>Locked chats<ChevronRight size={17}/>
             </button>}
           {privateList && <p className="locked-note"><Lock size={13}/>Locks when you leave this section</p>}
-          {list.map((r) => {
-            const v = view(r, me);
-            const flags = prefs[r._id] || {};
-            const t = flags.locked ? [] : names(r);
-            const isOn = !v.self && v.peer && online.has(v.peer._id);
-            return (
-              <div key={r._id} className="chat-line">
-              <button
-                onKeyDown={e => {
-                  if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
-                  e.preventDefault();
-                  const line = e.currentTarget.parentElement;
-                  const sibling = e.key === 'ArrowDown' ? line.nextElementSibling : line.previousElementSibling;
-                  if (sibling) sibling.querySelector('.ritem')?.focus();
-                  else if (e.key === 'ArrowUp') search.current.focus();
-                }}
-                aria-current={r._id === active ? 'true' : undefined}
-                onContextMenu={e => { e.preventDefault(); setOptions(r._id); }}
-                className={`ritem ${r._id === active ? 'on' : ''}`}
-                onClick={() => open(r._id)}
-              >
-                <Avatar name={v.self ? me.name : v.title} color={v.color} avatar={v.avatar} online={isOn} />
-                <span className="rmid">
-                  <b><span dir="auto">{v.title}</span>{flags.muted && <BellOff size={13} aria-label="Muted" />}{flags.pinned && <PinIcon size={13} aria-label="Pinned" />}</b>
-                  <small className={t.length ? 'typ' : ''}>
-                    {flags.locked ? <span className="private-label"><Lock size={12}/> Locked chat</span>
-                      : flags.removed?.includes(r.last?.messageId) ? 'Deleted on this device'
-                      : t.length
-                      ? 'typing…'
-                      : !settings.previews && r.last ? 'Message preview hidden'
-                      : (drafts[r._id]?.text || drafts[r._id]?.image || drafts[r._id]?.voice) && r._id !== active
-                      ? <span className="draft">Draft · {settings.previews ? preview(drafts[r._id]) : ''}</span>
-                      : r.last?.text
-                      ? `${r.last.by === me._id ? 'You: ' : ''}${r.last.text}`
-                      : v.self ? 'Message yourself' : 'No messages yet'}
-                  </small>
-                </span>
-                <span className="rend">
-                  {r.last?.at && <time>{short(new Date(r.last.at))}</time>}
-                  {r.unread > 0 ? <em className={flags.muted ? 'quiet' : ''}>{r.unread > 99 ? '99+' : r.unread}</em>
-                    : flags.unread && <i className="reminder" aria-label="Marked unread" />}
-                </span>
-              </button>
-              <button className="chat-more" aria-label={'Options for ' + v.title} onClick={() => setOptions(r._id)}><Ellipsis size={17} /></button>
-              </div>
-            );
-          })}
+          {list.map(r=><ChatLine key={r._id} r={r} me={me} flags={prefs[r._id]}
+            selected={active===r._id} draft={active===r._id ? null : drafts[r._id]}
+            previews={settings.previews} typing={typing[r._id]} online={online}
+            open={openFromList} search={search} setOptions={setOptions}/>)}
           {android && !loading && !rooms.length && !q && filter === 'all' && !archived ? (
             <div className="first-chat">
               <Postcard/>
@@ -1220,6 +1230,7 @@ function Pane({
     const el = box.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 42;
+    if (near === stick.current && near !== away) return;
     if (near !== stick.current || near && away) onAway(!near);
     stick.current = near;
     setAway(!near);
@@ -1273,6 +1284,13 @@ function Pane({
     const el = box.current;
     if (!el) return;
     const next = msgs?.at(-1);
+    if (stick.current && !firstPage.current && next && !next.deleted && next.sender._id !== me._id &&
+        next._id !== lastRow.current?._id && (!lastRow.current || next.createdAt >= lastRow.current.createdAt) &&
+        scrollMotion()==='smooth') {
+      const fresh=el.querySelector('[data-message="'+CSS.escape(next._id)+'"] .row');
+      fresh?.animate?.([{opacity:.5,transform:'translateY(7px)'},{opacity:1,transform:'translateY(0)'}],
+        {duration:195,easing:'cubic-bezier(.18,.8,.25,1)'});
+    }
     if (next && lastRow.current?._id !== next._id && !stick.current) {
       const fresh = arrivals(msgs,lastRow.current,me._id);
       if (fresh.length) {
@@ -1318,7 +1336,7 @@ function Pane({
 
   useLayoutEffect(() => {
     const t = ta.current;
-    if (t) {
+    if (t && !window.CSS?.supports('field-sizing','content')) {
       t.style.height = 'auto';
       t.style.height = Math.min(t.scrollHeight, Math.min(140,window.innerHeight*.27)) + 'px';
     }
@@ -1334,6 +1352,7 @@ function Pane({
   );
 
   const stop = () => {
+    if (!typ.current) return;
     typ.current = false;
     if (socket.connected) socket.emit('typing', { roomId: room._id, on: false });
   };
@@ -1635,7 +1654,7 @@ function Pane({
         {outbox.filter(item => !byId.has(item.id)).map(item =>
           <div key={item.key} className="row mine first outbox-row">
             <div className="bub">
-              {item.quote && <div className="quote"><b>Reply to {item.quote.sender.name}</b></div>}
+              {item.quote && <div className="quote"><b>{item.quote.sender.name}</b><span>{preview(item.quote)}</span></div>}
               <RichText text={item.text}/>
               {item.failed ? <div className="send-failure">
                 <span>Send unconfirmed</span>
@@ -1646,7 +1665,9 @@ function Pane({
                   focusInput();
                 }}>Edit</button>
                 <button aria-label="Discard unsent message" onClick={() => discardPending(item.key)}><X size={15}/></button>
-              </div> : <small role="status"><Loader2 size={12} className="spin"/> Sending…</small>}
+              </div> : <time className="pending-time" role="status" aria-label="Sending">
+                <Loader2 size={15} className="spin"/>{format(new Date(item.createdAt),'HH:mm')}
+              </time>}
             </div>
           </div>)}
         {outgoingVoice && !msgs?.some(m => m.voice?.data === outgoingVoice.data) &&

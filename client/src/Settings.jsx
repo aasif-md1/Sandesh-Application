@@ -1,3 +1,4 @@
+import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import {LockSettings} from './PinLock.jsx';
 import { android, useAlertState, changePhoneAlerts, openAlertSettings } from './mobile.js';
 import { changeDevicePassword } from './vault.js';
@@ -107,6 +108,7 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
     userCode: me.userCode || ''
   });
   const [busy, setBusy] = useState(false);
+  const [passwordIssue,setPasswordIssue]=useState('');
   const [regenBusy, setRegenBusy] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const fileRef = useRef();
@@ -395,18 +397,18 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
           {(tab === 'devices' || allAccount) && <Devices onSync={onSync} current={device} unlink={unlink} notify={notify} />}
           {tab === 'account' && (
             <>
-              <form className="stack" autoComplete="off" onSubmit={async event => {
+              <CredentialForm className="stack" autoComplete="off" clearError={()=>setPasswordIssue('')} onSubmit={async event => {
                 event.preventDefault();
                 const form = event.currentTarget;
                 const fields = new FormData(form);
-                if (fields.get('replacement') !== fields.get('confirmation')) return notify('Passwords do not match.');
+                if (fields.get('replacement') !== fields.get('confirmation')) return setPasswordIssue('Passwords do not match.');
                 setBusy(true);
                 try {
                   const { data } = await api.get('/me/encryption');
                   await changeDevicePassword(me, data, fields.get('current'), fields.get('replacement'));
                   form.reset();
                   notify('Device password updated for this device.');
-                } catch (e) { notify(e.isAxiosError ? errMsg(e) : 'Check your current password and available storage.'); }
+                } catch (e) { setPasswordIssue(e.isAxiosError ? errMsg(e) : 'Check your current password and available storage.'); }
                 finally { setBusy(false); }
               }}>
                 <label className="lbl">Current device password
@@ -419,8 +421,9 @@ export default function Settings({ onLock, historyStorage, device, unlink, onSyn
                 <label className="lbl">Confirm new password
                   <input className="inp" name="confirmation" type="password" autoComplete="off" required />
                 </label>
+                <CredentialWarning>{passwordIssue}</CredentialWarning>
                 <button className="cta slim" disabled={busy}>Change device password</button>
-              </form>
+              </CredentialForm>
               <button className="danger" onClick={() => onLogout(false)}>
                 <LogOut size={18} strokeWidth={1.6} /> Sign out of Sandesh
               </button>

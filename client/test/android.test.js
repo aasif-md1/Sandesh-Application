@@ -13,7 +13,7 @@ test('Android routes handle Back in order and document exports send the complete
   process.env.VITE_SANDESH_ANDROID = '1';
   const { createRoot } = await import('react-dom/client');
   const vite = await createServer({
-    root: fileURLToPath(new URL('../', import.meta.url)), configFile: false,
+    root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, oxc: { jsx: { runtime: "automatic" } },
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true }, appType: 'custom'
   });
@@ -129,6 +129,37 @@ test('Android routes handle Back in order and document exports send the complete
   }
   outcome='normal';
   await pins.verifyFingerprint(uid,'app',signal);
+  assert.deepEqual(await pins.openResume(uid,ticket),{version:1});
+  const {AppGate}=await vite.ssrLoadModule('/src/PinLock.jsx');
+  const renderLock=key=>act(async()=>root.render(createElement(AppGate,{key,uid,onPolicy:()=>{},signOut:()=>{}},'Open inbox')));
+  const waitFor=async check=>{
+    for(let i=0;i<150 && !check();i++) await act(()=>new Promise(resolve=>setTimeout(resolve,20)));
+    assert.ok(check(),'Expected lock state');
+  };
+  const $=selector=>document.querySelector(selector);
+  const tap=label=>act(async()=>$('[aria-label="'+label+'"]').click());
+  let hidden=true;
+  Object.defineProperty(document,'hidden',{get:()=>hidden,configurable:true});
+  pins.dropPinKey();
+  outcome='cancel';
+  await renderLock('app');
+  await waitFor(()=>$('.biometric'));
+  assert.equal(await pins.openResume(uid,ticket),null);
+  hidden=false;
+  await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  await waitFor(()=>$('[role=alert]'));
+  assert.match($('[role=alert]').textContent,/PIN/);
+  for (const n of '920537') await tap(n);
+  await waitFor(()=>$('[role=alert]')?.textContent.includes('Incorrect'));
+  assert.equal($('.unlock-dots .filled'),null);
+  assert.equal(await pins.openResume(uid,ticket),null);
+  for (const n of '395072') await tap(n);
+  await waitFor(()=>document.body.textContent.includes('Open inbox'));
+  pins.dropPinKey();
+  outcome='normal';
+  await renderLock('finger');
+  await waitFor(()=>$('.biometric'));
+  await waitFor(()=>document.body.textContent.includes('Open inbox'));
   assert.deepEqual(await pins.openResume(uid,ticket),{version:1});
   await pins.setFingerprint(uid,'chat','920537',false,signal);
   await assert.rejects(pins.verifyFingerprint(uid,'chat',signal));

@@ -54,3 +54,21 @@
 @media (prefers-reduced-motion:no-preference) {
   .delete-choices,.main .chead { animation:arrive .2s ease-out; }
 }
+/* Reserve the same receipt space while the server confirms a text message. */
+.main .outbox-row .bub .pending-time {
+  display:inline-flex; align-items:center; flex-direction:column; gap:1px; margin:-2px 0 -1px 9px;
+  font-size:10px; line-height:11px; font-variant-numeric:tabular-nums; color:var(--mu);
+}
+@supports (field-sizing:content) {
+  .main .composer .cbox textarea { field-sizing:content; height:auto; width:0; flex:1 1 0; max-height:min(140px,27dvh); }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .main .mwrap .bub:not(.swiping) { transition:transform .29s cubic-bezier(.16,1.12,.23,1); }
+  .bub.swiping .swipe-cue { transition:background-color .14s,color .14s,transform .12s ease-out; }
+  .main .composer .replybar { animation:reply-in .22s cubic-bezier(.15,.85,.25,1); transform-origin:bottom left; }
+  .composer .cbox .send { animation:send-in .16s var(--ease); }
+  .main .composer .cbox { transition:border-color .15s,background-color .15s; }
+  .main .composer .outbox-row,.main .msgs .outbox-row { animation:send-in .18s var(--ease); transform-origin:bottom right; }
+  @keyframes reply-in { from { opacity:.3; transform:translateY(5px) scale(.985); } }
+  @keyframes send-in { from { opacity:.35; transform:translateY(4px) scale(.96); } }
+}

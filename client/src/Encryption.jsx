@@ -1,3 +1,4 @@
+import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import { useState, useEffect } from 'react';
 import { LockKeyhole, ShieldCheck, Download, Copy, Loader2 } from 'lucide-react';
 import { api, errMsg } from './api.js';
@@ -98,7 +99,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
   return <main className="key-page">
     <section className="key-card">
       <div className="wordmark"><Logo size={34} decorative />Sandesh</div>
-      {record ? <form key={String(setup)} onSubmit={submit} className="stack" autoComplete="off">
+      {record ? <CredentialForm clearError={()=>setError('')} key={String(setup)} onSubmit={submit} className="stack" autoComplete="off">
         <span className="key-user"><LockKeyhole size={16} /> @{me.username}</span>
         <h1>{creating ? 'Save your recovery key' : reset ? 'Set a new password' : 'Unlock your chats'}</h1>
         {creating ? <>
@@ -117,7 +118,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
         </> : recovered ? <p>Gmail verified. Choose a new password for this browser. Your chats and recovery key stay the same.</p> : setup && <>
           <p>{request?.reset ? 'Gmail verified. This browser has no active recovery setup. Enter your saved recovery key to keep your encrypted chats.' : 'Enter your saved recovery key. Then open Settings → Account to restore from Google Drive or sync from a linked device.'}</p>
           <label className="lbl">Recovery key
-            <input className="inp" type="password" autoComplete="off" value={code} maxLength={100}
+            <input className="inp" name="recovery" type="password" autoComplete="off" value={code} maxLength={100}
               onChange={e => setCode(e.target.value)} placeholder="Paste your saved key" required />
           </label>
           <small className="muted">This key stays in your browser. Check your password manager or your Sandesh recovery file.</small>
@@ -135,6 +136,7 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
         </>}
         </>}
         <RememberBrowser disabled={busy}/>
+        <CredentialWarning>{error}</CredentialWarning>
         <button className="cta" disabled={busy || (setup && !code) || (creating && !saved)}>
           {busy ? <Loader2 className="spin" size={18} /> : <ShieldCheck size={18} />}
           {creating ? 'Enable encryption' : setup ? 'Save and unlock chats' : 'Unlock chats'}
@@ -144,8 +146,8 @@ export default function Encryption({ me, autoLock, onUnlock, logout, initialPass
           onClick={() => { setReset(!reset); setRecovered(false); setError(''); setCode(''); }}>
           {reset ? 'Use device password' : 'Use saved recovery key'}
         </button>}
-      </form> : !error && <p role="status">Opening encrypted storage…</p>}
-      {error && <p role="alert" className="err">{error}</p>}
+      </CredentialForm> : !error && <p role="status">Opening encrypted storage…</p>}
+      {!record && <CredentialWarning>{error}</CredentialWarning>}
       {!record && error && <button className="cta" onClick={() => location.reload()}>Retry</button>}
       <button className="text-btn" onClick={() => logout()} disabled={busy}>Sign out</button>
     </section>
