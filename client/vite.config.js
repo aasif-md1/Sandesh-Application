@@ -7,6 +7,9 @@ const proxy = {
 };
 export default defineConfig({
   plugins: [react()],
+  ...(process.env.VITE_SANDESH_ANDROID === '1' && {
+    build:{rollupOptions:{input:['index.html','notice.html']}}
+  }),
   optimizeDeps: { include: ['@clerk/react'], exclude: ['@dtelecom/vodozemac-wasm'] },
   server: { proxy, strictPort: true, fs: { strict: true, allow: ['.'] } },
   preview: { proxy, port: 5173, strictPort: true }

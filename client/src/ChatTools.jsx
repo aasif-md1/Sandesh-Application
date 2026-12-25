@@ -10,7 +10,7 @@ import {
 import { Modal, Avatar, copyText } from './ui.jsx';
 import { parts, preview } from './inbox.js';
 
-const DateLabel = ({ date }) => <small>{format(new Date(date), 'd MMM · HH:mm')}</small>;
+const DateLabel = ({ date }) => <small>{format(new Date(date), 'd MMM · h:mm a')}</small>;
 const Outbound = ({ part, children }) => <a href={part.href} target="_blank"
   rel="noopener noreferrer nofollow" referrerPolicy="no-referrer" title={part.host}>{children}</a>;
 
@@ -46,13 +46,14 @@ export function DeleteChoices({ mine, self, close, removeHere, erase }) {
     </div>;
 }
 
-export function MessageOptions({ edit, select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
+export function MessageOptions({ pin, pinned, edit, select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
   const [deleting,setDeleting] = useState(false);
   const stage = self ? 'saved' : message.receipt || 'sent';
   return <Modal title={deleting ? 'Delete message?' : 'Message'} onClose={close}>
     <div className="snippet message-summary">
       <b>{mine ? 'You' : message.sender.name}</b> <DateLabel date={message.createdAt} />
       <p dir="auto">{preview(message)}</p>
+      {message.editedAt && <small>Edited {format(new Date(message.editedAt),'d MMM · h:mm a')}</small>}
       {mine && <div className="message-status">
         <Receipt stage={stage} group={group}/>{receiptLabel(stage, group)}
       </div>}
@@ -61,6 +62,7 @@ export function MessageOptions({ edit, select, message, self, group, mine, starr
       <button onClick={reply}><CornerUpLeft />Reply</button>
       {edit && <button onClick={edit}><PencilLine />Edit message</button>}
       {message.text && <button onClick={async () => { if (await copyText(message.text, notify)) close(); }}><Copy />Copy text</button>}
+      <button onClick={pin}>{pinned?<PinOff/>:<Pin/>}{pinned?'Unpin message':'Pin on this device'}</button>
       <button onClick={onStar}>{starred ? <StarOff /> : <Star />}{starred ? 'Remove star' : 'Star message'}</button>
       {select && <button onClick={select}><ListChecks />Select messages</button>}
       <button onClick={forward}><Forward />Forward…</button>

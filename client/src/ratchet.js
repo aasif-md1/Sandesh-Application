@@ -471,6 +471,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       const flags = data[room] ||= {};
       const ids = new Set(rows.map(m=>m._id));
       flags.removed = [...new Set([...(flags.removed || []), ...ids])];
+      if (ids.has(flags.pinnedMessage)) delete flags.pinnedMessage;
       flags.stars = flags.stars?.filter(star => !ids.has(star));
       const entries = [[key, await pack(historyKey, key, data)]];
       for (const {_id:id,localProof:proof} of rows) {
@@ -499,7 +500,41 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return content.text;
   }
 
-  return { start, scheduledText, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
+  // The queue has its own short write lock. Enqueuing must never wait for
+  // a directory request or prekey refill in the ratchet's network lock.
+  const index = scope + ':outbox:v1';
+  const outbox = {
+    run: fn => store.lock(index+':drain',fn),
+    async put(entry) {
+      const {historyKey} = await store.get(scope);
+      const key = index+':'+entry.key;
+      const blob = await pack(historyKey,key,entry);
+      return store.lock(index,async()=>{
+        const ids = await store.get(index) || [];
+        if (!ids.includes(entry.key)) ids.push(entry.key);
+        await store.setMany([[key,blob],[index,ids]]);
+      });
+    },
+    async list() {
+      return store.lock(index,async()=>{
+        const {historyKey} = await store.get(scope);
+        const ids = await store.get(index) || [];
+        return Promise.all(ids.map(async id=>{
+          const key = index+':'+id;
+          return unpack(historyKey,key,await store.get(key));
+        }));
+      });
+    },
+    remove(id) {
+      return store.lock(index,async()=>{
+        const ids = await store.get(index) || [];
+        const key = index+':'+id;
+        await store.setMany([[index,ids.filter(x=>x!==id)],[key,null]]);
+        await store.del(key);
+      });
+    }
+  };
+  return { start, outbox, scheduledText, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
     bindPhone: () => request('/me/delivery', { curve: device, token: deliveryToken, bindPhone: true }),
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

@@ -1,7 +1,7 @@
 // Use push first. A small, authenticated snapshot repairs missed events without
 // fetching message content, reading a room or advancing the encryption ratchet.
 export function monitorConnection({ socket, uid, snapshot, apply, offline, probe }) {
-  let timer, running = false, stopped = false, generation = 0;
+  let timer, running = false, stopped = false, generation = 0, missed = 0;
   const valid = () => !stopped && socket.auth?.uid === uid;
   function later(ms) {
     clearTimeout(timer);
@@ -15,11 +15,20 @@ export function monitorConnection({ socket, uid, snapshot, apply, offline, probe
     try {
       let result;
       if (socket.connected) {
-        try { result = await socket.timeout(5500).emitWithAck('live:sync', payload); }
-        catch { /* A mobile socket can stall while HTTP still works. */ }
+        try { result = await socket.timeout(5500).emitWithAck('live:sync', payload); missed=0; }
+        catch { if (epoch===generation) missed++; }
       }
       if (!result && probe && valid() && generation === epoch && !document.hidden) result = await probe(payload);
-      if (valid() && generation === epoch && !document.hidden && Array.isArray(result?.online) && Array.isArray(result.receipts)) apply(result, presenceVersion);
+      if (valid() && generation === epoch && !document.hidden && Array.isArray(result?.online) && Array.isArray(result.receipts)) {
+        apply(result, presenceVersion);
+        // A foreground phone can keep a dead TCP connection after a Wi-Fi
+        // handover. Only replace it after consecutive misses and healthy HTTP.
+        if (missed>=2 && socket.connected) {
+          missed=0;
+          socket.disconnect();
+          if (valid()) socket.connect();
+        }
+      }
     } catch { /* Socket.IO handles transport failures. A lost ACK is retried below. */ }
     finally {
       if (generation === epoch) {
@@ -29,6 +38,7 @@ export function monitorConnection({ socket, uid, snapshot, apply, offline, probe
     }
   }
   const reset = () => {
+    missed=0;
     generation++;
     running = false;
     clearTimeout(timer);

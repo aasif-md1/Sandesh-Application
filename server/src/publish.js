@@ -3,6 +3,29 @@ import { validateEnvelope } from './encryption.js';
 import { validId } from './media.js';
 import { wakePhones } from './push.js';
 
+// A replay can only confirm the same user's identical signed submission.
+// Keep this separate from the original socket path which rejects duplicates.
+export async function submitPacket(io,uid,packet) {
+  const {roomId,messageId,ratchet} = packet || {};
+  if (!validId(roomId) || !validId(messageId) || typeof ratchet?.proof !== 'string' || !ratchet.proof)
+    return {error:'Invalid encrypted message.'};
+  const previous = async () => {
+    const row = await Message.findById(messageId);
+    if (!row) return null;
+    if (String(row.room)!==roomId || String(row.sender)!==uid || row.deleted ||
+        row.ratchet?.proof!==ratchet.proof || !await Room.exists({_id:roomId,members:uid}))
+      return {error:'This message has been changed or removed.'};
+    return {ok:true,createdAt:row.createdAt,duplicate:true};
+  };
+  const accepted = await previous();
+  if (accepted) return accepted;
+  try { return await publishMessage(io,uid,packet); }
+  catch (error) {
+    if (error.code!==11000) throw error;
+    return await previous() || {error:'Could not confirm this message.'};
+  }
+}
+
 export async function publishMessage(io, uid, payload, has = validId, scheduled = false) {
   const { roomId, messageId, ciphertext, replyTo } = payload;
   if (!has(roomId) || !validId(messageId) || typeof ciphertext !== 'string') {

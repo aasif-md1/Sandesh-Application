@@ -6,6 +6,7 @@ import { signature, newRecoveryCode, makeIdentity, unlockIdentity, recoveryKey }
 import { uploadDrive, restoreDrive } from '../../client/src/drive.js';
 import { createBackup, restoreBackup } from '../../client/src/backup.js';
 import { createTransport } from '../../client/src/ratchet.js';
+import { flushOutbox, pendingMessage } from '../../client/src/outbox.js';
 import { readFile, writeFile } from 'node:fs/promises';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
@@ -901,6 +902,54 @@ export function runChatTests(mongo) {
       c.disconnect();
     });
 
+    await t.test('encrypted outbox survives a restart, missed ACK and a second queued reply', async () => {
+      const sender=transports.get(bob), disk=stores.get(bob);
+      const first=pendingMessage(dm,{text:'durable private message'});
+      const second=pendingMessage(dm,{text:'second after restart'});
+      await sender.outbox.put(first);
+      await sender.outbox.put(second);
+      assert.ok(!JSON.stringify([...disk]).includes(first.text));
+      const options={rooms:()=>[dm],display:()=>{},current:()=>true,accepted:()=>{}};
+      let firstId, tries=0;
+      const post=async packet=>{
+        const res=await request('/messages',bob,packet);
+        assert.equal(res.status,200);
+        if (++tries===1) {
+          firstId=packet.messageId;
+          throw new Error('Browser closed before ACK');
+        }
+        if (tries===2) assert.equal(res.result.duplicate,true);
+        return res.result;
+      };
+      assert.equal(await flushOutbox({...options,transport:sender,post}),true);
+      const reopened=await link(bob,disk);
+      const queue=await reopened.outbox.list();
+      assert.equal(queue.length,2);
+      assert.equal(queue[0].packet.messageId,firstId);
+      assert.equal(queue[1].packet,undefined);
+      assert.equal((await request('/messages',alice,queue[0].packet)).status,409);
+      assert.equal(await flushOutbox({...options,transport:reopened,post}),false);
+      assert.equal(tries,3);
+      assert.equal((await reopened.outbox.list()).length,0);
+      const path='/rooms/'+dm._id+'/messages';
+      const page=(await request(path,alice)).result;
+      assert.equal(page.filter(m=>m._id===firstId).length,1);
+      const subset=await request(path+'?ids='+firstId,alice);
+      assert.deepEqual(subset.result.map(m=>m._id),[firstId]);
+      assert.equal((await request(path+'?ids='+firstId,chris)).status,403);
+      assert.equal((await request(path+'?ids=invalid',alice)).status,400);
+      assert.equal((await readAs(alice,page.at(-2))).text,first.text);
+      assert.equal((await readAs(alice,page.at(-1))).text,second.text);
+      await transports.get(alice).receive();
+      await reopened.receive();
+      const seen={roomId:dm._id,ids:[firstId]};
+      assert.equal((await request('/me/seen',chris,seen)).status,403);
+      assert.equal((await request('/me/seen',bob,seen)).status,404);
+      assert.equal((await request('/me/seen',alice,seen)).status,200);
+      const status=(await request(path,bob)).result;
+      assert.equal(status.at(-2).receipt,'read');
+      assert.equal(status.at(-1).receipt,'delivered');
+    });
     await t.test('encrypted scheduling stays private, allows cancellation and delivers once after ordinary messages', async () => {
       const sender = transports.get(bob);
       const roomId = dm._id;

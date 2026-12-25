@@ -39,3 +39,19 @@
   .pick-footer button:active,.pick-head button:active { scale:.94; }
   @keyframes pick-check { from { scale:.53; opacity:.2; } }
 }
+.quick-replies { margin:12px 0; padding:12px 0; border-block:1px solid var(--line); color:var(--mu); }
+.quick-replies>div { display:flex; justify-content:space-between; margin-top:6px; }
+.quick-replies button { flex:1; min-width:0; padding:6px 0; min-height:44px; border-radius:22px; font-size:23px; }
+.quick-replies button:active { background:var(--tint); }
+.pinned-text { display:flex; background:var(--panel); border-bottom:1px solid var(--line); padding-inline:12px; }
+.pinned-text button { display:flex; min-height:44px; gap:12px; align-items:center; text-align:start; color:var(--mu); padding:6px; }
+.pinned-text button:first-child { flex:1; min-width:0; }
+.pinned-text button:last-child { width:44px; justify-content:center; }
+.pinned-text button>span { display:grid; min-width:0; font-size:13px; }
+.pinned-text strong,.pinned-text svg { color:var(--ink); font-size:12px; flex-shrink:0; }
+.pinned-text span span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+@media(max-width:430px) {
+  .chead .pick-head { gap:0; }
+  .chead .pick-head strong { font-size:14px; }
+  .chead .pick-head .ib { width:38px; padding:4px; }
+}

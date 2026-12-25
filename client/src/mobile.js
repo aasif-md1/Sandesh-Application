@@ -71,7 +71,13 @@ export function phoneBiometric(payload, signal) {
     post();
   });
 }
-let save;
+let save, pendingRoom;
+export function takeNotice(user,rooms) {
+  if (!pendingRoom || pendingRoom.user!==user || !rooms.some(r=>r._id===pendingRoom.room)) return;
+  const id=pendingRoom.room;
+  pendingRoom=null;
+  return id;
+}
 if (android) {
   document.documentElement.dataset.platform = 'android';
   window.sandeshBack = () => {
@@ -93,6 +99,11 @@ if (android) {
       }
       if (typeof data === 'string' && data.startsWith('shelf:')) {
         shelfListener?.(data.slice(6));
+        return;
+      }
+      if (typeof data === 'string' && data.startsWith('open:')) {
+        pendingRoom=JSON.parse(data.slice(5));
+        window.dispatchEvent(new Event('sandesh-notice'));
         return;
       }
       if (typeof data === 'string' && data.startsWith('alerts:')) {
@@ -150,10 +161,10 @@ export function phoneBound(user) {
 export function suspendPhone() {
   if (android) port?.postMessage('alerts:{"type":"suspend"}');
 }
-export function syncPhoneAlerts(user, prefs, active) {
+export function syncPhoneAlerts(user, prefs, active, policy) {
   if (!android) return;
   alertsProfile = user ? {
-    type: 'profile', user, active,
+    type: 'profile', user, active, policy,
     muted: Object.keys(prefs).filter(id => prefs[id]?.muted || prefs[id]?.locked)
   } : { type: 'logout' };
   port?.postMessage('alerts:' + JSON.stringify(alertsProfile));

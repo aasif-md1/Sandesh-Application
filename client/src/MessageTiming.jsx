@@ -6,7 +6,7 @@ import './messageTiming.css';
 
 const day = 86400000;
 const dateInput = time => format(new Date(time), "yyyy-MM-dd'T'HH:mm");
-const label = time => format(new Date(time), 'EEE, d MMM · HH:mm');
+const label = time => format(new Date(time), 'EEE, d MMM · h:mm a');
 const tomorrow = () => new Date().setHours(33,0,0,0);
 const later = () => Date.now() + 3600000;
 
@@ -109,10 +109,25 @@ export function TimingDialog({timing,items,close,submit}) {
         value={text} onChange={e=>setText(e.target.value)} maxLength={2000}/>
       {editing ? <small>You can edit this text for 15 minutes after sending. Others will see an “Edited” label.</small> : <>
         <label>Send at · local time
-          <input type="datetime-local" value={when} required disabled={busy}
-            min={dateInput(Date.now())} max={dateInput(Date.now()+6*day)} onChange={e=>setWhen(e.target.value)}/>
+          <input type="date" value={when.slice(0,10)} required disabled={busy}
+            min={dateInput(Date.now()).slice(0,10)} max={dateInput(Date.now()+6*day).slice(0,10)}
+            onChange={e=>setWhen(e.target.value+when.slice(-6))}/>
         </label>
-        <div>{[[later,'In 1 hour'],[tomorrow,'Tomorrow 09:00']].map(([time,title])=>
+        <div className="clock-fields">
+          <select disabled={busy} aria-label="Hour" value={Number(when.slice(-5,-3))%12||12}
+            onChange={e=>setWhen(when.slice(0,-5)+String(+e.target.value%12+(+when.slice(-5,-3)>=12?12:0)).padStart(2,'0')+when.slice(-3))}>
+            {Array.from({length:12},(_,i)=><option key={i}>{i+1}</option>)}
+          </select>
+          <select disabled={busy} aria-label="Minute" value={when.slice(-2)}
+            onChange={e=>setWhen(when.slice(0,-2)+e.target.value)}>
+            {Array.from({length:60},(_,i)=><option key={i}>{String(i).padStart(2,'0')}</option>)}
+          </select>
+          <select disabled={busy} aria-label="AM or PM" value={+when.slice(-5,-3)>=12?'PM':'AM'}
+            onChange={e=>setWhen(when.slice(0,-5)+String(+when.slice(-5,-3)%12+(e.target.value==='PM'?12:0)).padStart(2,'0')+when.slice(-3))}>
+            <option>AM</option><option>PM</option>
+          </select>
+        </div>
+        <div>{[[later,'In 1 hour'],[tomorrow,'Tomorrow 9 AM']].map(([time,title])=>
           <button type="button" key={title} aria-pressed={when === dateInput(time())}
             disabled={busy} onClick={()=>setWhen(dateInput(time()))}>{title}</button>)}</div>
         <small>Schedule up to six days ahead. The message stays encrypted and can send even when this device is offline.</small>

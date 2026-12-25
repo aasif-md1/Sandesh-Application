@@ -107,3 +107,6 @@
   @keyframes reply-in { from { opacity:.3; transform:translateY(5px) scale(.985); } }
   @keyframes send-in { from { opacity:.35; transform:translateY(4px) scale(.96); } }
 }
+.outbox-row .pending-photo { display:block; max-width:min(65vw,300px); max-height:320px; border-radius:13px; object-fit:contain; }
+.outbox-row .send-failure { flex-wrap:wrap; align-items:center; }
+.outbox-row .send-failure span { overflow-wrap:anywhere; }

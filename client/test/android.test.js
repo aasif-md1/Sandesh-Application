@@ -222,4 +222,22 @@ test('Android routes handle Back in order and document exports send the complete
   };
   await assert.rejects(startupRead('/me'), /expired/);
   assert.equal(requests, 3);
+
+  const { SendControl }=await vite.ssrLoadModule('/src/SendControl.jsx');
+  let sends=0, schedules=0;
+  await act(async()=>root.render(createElement(SendControl,{
+    input:{current:null},onSend:()=>sends++,onSchedule:()=>schedules++
+  })));
+  const button=document.querySelector('.send');
+  const point=(type,x=0)=>button.dispatchEvent(new window.MouseEvent(type,{bubbles:true,clientX:x,button:0}));
+  const release=()=>{ point('pointerup'); point('click'); };
+  await act(async()=>{point('pointerdown');release();});
+  assert.equal(sends,1);
+  await act(async()=>{point('pointerdown');point('pointermove',44);release();});
+  assert.equal(sends,1);
+  await act(async()=>point('pointerdown'));
+  await act(async()=>new Promise(resolve=>setTimeout(resolve,3050)));
+  await act(async()=>release());
+  assert.equal(schedules,1);
+  assert.equal(sends,1);
 });

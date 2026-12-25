@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Check, Copy, CornerUpLeft, Forward, Loader2, Lock, PencilLine, Star, StarOff, Trash2, X } from 'lucide-react';
+import { Ellipsis, ListChecks, Pin, PinOff, Info, Check, Copy, CornerUpLeft, Forward, Loader2, Lock, PencilLine, Star, StarOff, Trash2, X } from 'lucide-react';
 import { canEdit } from './MessageTiming.jsx';
 import { Modal, Avatar, copyText } from './ui.jsx';
 import { ForwardPicker, DeleteChoices } from './ChatTools.jsx';
@@ -10,7 +10,7 @@ import './selection.css';
 
 const countLabel = n => n === 1 ? '1 message' : n + ' messages';
 
-export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit, start, batch }) {
+export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit, start, batch, more, pin, pinned, quick }) {
   const [ids,setIds] = useState(() => new Set());
   const [dialog,setDialog] = useState(null);
   const [progress,setProgress] = useState(null);
@@ -84,10 +84,10 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit
           setProgress({kind,total,n:i});
         }, valid);
       }
-      if (n === total && sending) notify(countLabel(n)+' forwarded');
+      if (n === total && sending) notify(countLabel(n)+' queued to forward');
       if (n === total && kind === 'everyone') notify(countLabel(n)+' deleted');
       if (n !== total && (sending || kind === 'everyone')) {
-        notify(n+' of '+total+(sending ? ' forwarded' : ' deleted')+
+        notify(n+' of '+total+(sending ? ' queued to forward' : ' deleted')+
           (work.stop ? '. Stopped.' : '. Check the chat before retrying.'));
       }
     } finally {
@@ -107,6 +107,7 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit
     <button className="ib" disabled={!!progress} aria-label={allStarred?'Unstar selected':'Star selected'} onClick={()=>run('star')}>
       {allStarred?<StarOff/>:<Star/>}
     </button>
+    <button className="ib" disabled={!!progress} aria-label="More actions" onClick={()=>setDialog('more')}><Ellipsis/></button>
   </div>;
   const footer = active && <div className="pick-footer">
     {progress ? <>
@@ -121,7 +122,29 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit
     </>}
   </div>;
   const dismiss = () => setDialog(null);
-  const overlay = active && !progress && (dialog === 'delete'
+  const overlay = active && !progress && (dialog === 'more' ?
+    <Modal title={rows.length===1?'Message actions':countLabel(rows.length)} onClose={dismiss}>
+      {rows.length===1 && <div className="snippet message-summary">
+        <b dir="auto">{rows[0].sender.name}</b>
+        <p dir="auto">{preview(rows[0]).slice(0,160)}</p>
+      </div>}
+      {rows.length===1 && !self && <div className="quick-replies" role="group" aria-label="Quick replies">
+        <small>Reply with an emoji</small>
+        <div>{['👍','❤️','😂','😮','🙏','🔥'].map(emoji=><button key={emoji} aria-label={'Reply '+emoji}
+          onClick={()=>{close();quick(rows[0],emoji);}}>{emoji}</button>)}</div>
+      </div>}
+      <div className="action-list">
+        {rows.length===1 && <>
+          <button onClick={()=>{ close();pin(rows[0]); }}>{pinned===rows[0]._id ? <PinOff/> : <Pin/>}
+            {pinned===rows[0]._id?'Unpin message':'Pin on this device'}</button>
+          <button onClick={()=>{close();more(rows[0]);}}><Info/>Message info & options</button>
+          {rows[0].replyTo && !rows[0].replyTo.deleted && <button onClick={()=>{close();batch.original(rows[0].replyTo._id);}}>
+            <CornerUpLeft/>Go to original</button>}
+        </>}
+        <button onClick={()=>{setIds(new Set(pickedMessages(msgs,new Set((msgs||[]).map(m=>m._id))).map(m=>m._id)));dismiss();}}>
+          <ListChecks/>Select all loaded messages</button>
+      </div>
+    </Modal> : dialog === 'delete'
     ? <Modal title={rows.length === 1 ? 'Delete message?' : 'Delete '+rows.length+' messages?'} onClose={dismiss}>
         <DeleteChoices mine={canEraseAll(rows,me._id)} self={self} close={dismiss}
           removeHere={()=>run('local')} erase={()=>run('everyone')}/>

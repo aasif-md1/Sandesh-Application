@@ -1,9 +1,10 @@
-import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, changePhoneAlerts, useAlertState, phoneBound, suspendPhone } from './mobile.js';
+import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, takeNotice, changePhoneAlerts, useAlertState, phoneBound, suspendPhone } from './mobile.js';
 import { LoadingScreen, Skeleton, LoadError } from './Loading.jsx';
 import { coalesce, historyEdges, nextCursor, readHistory } from './historyLoading.js';
 import { wallStyle } from './wallpaper.js';
 import './wallpapers.css';
-import { CalendarClock } from 'lucide-react';
+import { SendControl } from './SendControl.jsx';
+import { flushOutbox, pendingMessage } from './outbox.js';
 import { canEdit, ScheduleBar, TimingDialog, useSchedule } from './MessageTiming.jsx';
 import { SidePanel, WallpaperLink } from './SidePanel.jsx';
 import { historySync } from './sync.js';
@@ -24,7 +25,6 @@ import {
   Settings as SettingsIcon,
   SquarePen,
   Search,
-  SendHorizontal,
   Smile,
   ArrowLeft,
   Info,
@@ -115,7 +115,7 @@ function ConnectionStatus({ waiting }) {
     if (!waiting) { show(false); return; }
     const update = () => setOffline(navigator.onLine === false);
     update();
-    const timer = setTimeout(() => show(true), 3400);
+    const timer = setTimeout(() => show(true), 6000);
     window.addEventListener('online', update);
     window.addEventListener('offline', update);
     return () => {
@@ -148,7 +148,7 @@ const view = (r, me) => {
 const noStars = [];
 const scrollMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 const day = (d) => (isToday(d) ? 'Today' : isYesterday(d) ? 'Yesterday' : format(d, 'd MMMM yyyy'));
-const short = (d) => (isToday(d) ? format(d, 'HH:mm') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
+const short = (d) => (isToday(d) ? format(d, 'h:mm a') : isYesterday(d) ? 'Yesterday' : format(d, 'dd/MM/yy'));
 
 const typingNames = (r,typing,me) => Object.keys(typing || {})
   .filter(u => u !== me._id)
@@ -157,7 +157,7 @@ const typingNames = (r,typing,me) => Object.keys(typing || {})
 
 // A keystroke updates the active draft. It shouldn't reformat dates, rebuild
 // avatars or calculate previews for every other conversation.
-const ChatLine = memo(function ChatLine({r,me,flags={},selected,draft,previews,typing,online,open,search,setOptions}) {
+const ChatLine = memo(function ChatLine({r,me,flags={},selected,draft,queued,previews,typing,online,open,search,setOptions}) {
   const v=view(r,me);
   const t=flags.locked ? [] : typingNames(r,typing,me);
   const isOn=!v.self && v.peer && online.has(v.peer._id);
@@ -182,6 +182,7 @@ const ChatLine = memo(function ChatLine({r,me,flags={},selected,draft,previews,t
           <b><span dir="auto">{v.title}</span>{flags.muted && <BellOff size={13} aria-label="Muted" />}{flags.pinned && <PinIcon size={13} aria-label="Pinned" />}</b>
           <small className={t.length ? 'typ' : ''}>
             {flags.locked ? <span className="private-label"><Lock size={12}/> Locked chat</span>
+              : queued ? <span className="draft">{queued}</span>
               : flags.removed?.includes(r.last?.messageId) ? 'Deleted on this device'
               : t.length
               ? 'typing…'
@@ -228,8 +229,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [prefs, setPrefs] = useState({});
   const [started, setStarted] = useState(false);
   useEffect(() => {
-    if (started) syncPhoneAlerts(me._id, prefs, active);
-  }, [started, me._id, prefs, active]);
+    if (started) syncPhoneAlerts(me._id,prefs,active,{private:!!settings.autoLock,previews:settings.previews!==false});
+  }, [started, me._id, prefs, active, settings.autoLock, settings.previews]);
   const [archived, setArchived] = useState(false);
   const [options, setOptions] = useState(null);
   const [forward, setForward] = useState(null);
@@ -241,14 +242,16 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [modal, setModal] = useState(null);
   const [reply, setReply] = useState(null);
   const [conn, setConn] = useState(false);
+  const [reachable,setReachable] = useState(false);
   const [drafts, setDrafts] = useState({});
   const [gate,setGate] = useState(null);
   const [privateList,setPrivateList] = useState(false);
   const [outbox,setOutbox] = useState([]);
+  const wakeQueue = useRef(()=>{});
   const queues = useRef(new Map());
   const alive = useRef(true);
   const awayRoom = useRef(null);
-  const [outgoingVoice, setOutgoingVoice] = useState({});
+
   const [sending, setSending] = useState({});
   const [failed, setFailed] = useState({});
   const [loading, setLoading] = useState(true);
@@ -380,6 +383,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     if ('BroadcastChannel' in window) {
       channel.current = new BroadcastChannel('sandesh-inbox-' + me._id);
       channel.current.onmessage = event => {
+        if (event.data === 'outbox') { wakeQueue.current(); return; }
         if (event.data === 'history') return refreshHistory();
         if (event.data?.wall) {
           if (event.data.wall === ref.current.active) readWall(event.data.wall);
@@ -587,87 +591,119 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     } else {
       await request('message:schedule',{packet,sendAt});
       setDrafts(all=>all[roomId]===draft ? {...all,[roomId]:{}} : all);
-      notify('Scheduled for '+format(new Date(sendAt),'d MMM · HH:mm'));
+      notify('Scheduled for '+format(new Date(sendAt),'d MMM · h:mm a'));
     }
   };
   const changeDraft = (id, patch) => setDrafts(all => ({ ...all, [id]: { ...all[id], ...patch } }));
-  const updatePending = (key,patch) => setOutbox(all => patch
-    ? all.map(m => m.key === key ? {...m,...patch} : m)
-    : all.filter(m => m.key !== key));
-
-  // Queue plaintext only in this component's memory. Each entry captures the
-  // exact room and quoted message at submit, independent of later navigation.
-  const sendDraft = (id, media, first = true) => {
-    const original = drafts[id];
-    if (media || original?.voice || original?.image || !original?.text?.trim())
-      return transmit(id,media,first,original,reply);
-    if (!socket.connected) return notify('Reconnect to send. Your draft is still here.');
-    const entry = {key:crypto.randomUUID(),room:id,text:original.text.trim(),quote:reply,createdAt:new Date().toISOString()};
-    setOutbox(all => [...all,entry]);
-    setDrafts(all => ({...all,[id]:{}}));
-    setReply(null);
-    return queueForRoom(queues.current,id,async () => {
-      if (!alive.current) return;
-      const sent = await transmit(id,null,true,entry,entry.quote,entry.key);
-      updatePending(entry.key,sent ? null : {failed:true});
-    });
-  };
-
-  const transmit = async (id, media, first, original, quoted, key, copy) => {
-    if (media && ref.current.active !== id) return false;
-    if (!socket.connected) return notify('Waiting for a connection. Your draft is kept while this screen is open.');
-    if (pending.current.has(id)) return;
-    if (!key && !copy && queues.current.has(id)) return notify('Finish sending text before adding an attachment.');
-    const draft = media || original;
-    const text = draft?.text?.trim() || '';
-    if (!text && !draft?.image && !draft?.voice) return;
-    pending.current.add(id);
-    if (!copy && draft.voice) setOutgoingVoice(v => ({ ...v, [id]: draft.voice }));
-    if (!key) setSending(v => ({ ...v, [id]: true }));
+  const enqueue = async (room,draft,quote) => {
     try {
-      const room = ref.current.rooms.find(r => r._id === id) || copy?.room;
-      const packet = await transport.seal(room, { text, image: draft.image, voice: draft.voice, replyTo: first ? quoted?._id : null });
-      if (copy && !copy.valid()) return false;
-      if (key) updatePending(key,{id:packet.messageId});
-      if (!alive.current || !socket.connected || socket.auth?.uid !== identity.uid || (media && ref.current.active !== id)) return notify('Connection changed. Your draft was kept.');
-      const response = await socket.timeout(20000).emitWithAck('message:send', packet);
-      if (!response?.ok) {
-        loadRooms();
-        return notify(response?.error || 'Message could not be sent.');
+      const item = pendingMessage(room,draft,quote);
+      await transport.outbox.put(item);
+      if (alive.current) {
+        setOutbox(all=>all.some(m=>m.key===item.key) ? all : [...all,item]);
+        wakeQueue.current();
       }
-      // The encrypted copy is already committed locally. The server ACK
-      // supplies the canonical time, so the sender needn't wait for a queue round trip.
-      if (response.createdAt && ref.current.active === id) {
-        const mid = packet.messageId;
-        const outgoing = { _id:mid, room:id, sender:me, text, voice:draft.voice, image:draft.image, localProof:packet.ratchet?.proof,
-          createdAt:response.createdAt, replyTo:first && quoted ? {_id:quoted._id,sender:quoted.sender} : null };
-        setMsgs(all => {
-          const list = all[id] || [];
-          if (tombstones.current.has(mid) || list.some(m => m._id === mid)) return all;
-          const receipt = recentReceipts.current.get(mid) || 'sent';
-          return {...all, [id]:[...list,{ ...outgoing, receipt }].sort((a,b) =>
-            a.createdAt.localeCompare(b.createdAt) || a._id.localeCompare(b._id))};
-        });
-      }
-      drive.schedule();
-      if (!key && !copy) setDrafts(all => {
-        const current = all[id];
-        if (!current) return all;
-        const remaining = current === original ? {} : {...current};
-        if (current.voice === draft.voice) delete remaining.voice;
-        if (current.image === draft.image) delete remaining.image;
-        return {...all,[id]:remaining};
-      });
-      if (!key && !copy && ref.current.active === id && first) setReply(current => current === quoted ? null : current);
+      channel.current?.postMessage('outbox');
       return true;
-    } catch (e) {
-      notify(e.isAxiosError ? errMsg(e) : /^(Safety number|Waiting for|Members changed|This browser)/.test(e.message) ? e.message : 'Send unconfirmed. Check the chat and your connection before retrying.');
-    } finally {
-      pending.current.delete(id);
-      if (!copy && draft.voice) setOutgoingVoice(v => ({...v, [id]:null}));
-      if (!key) setSending(v => ({ ...v, [id]: false }));
+    } catch {
+      notify('Could not save your message. Check device storage. Your draft is still here.');
+      return false;
     }
   };
+
+  const sendDraft = async (id,media,first=true) => {
+    const original = drafts[id];
+    const draft = media || original;
+    const room = ref.current.rooms.find(r=>r._id===id);
+    if (!room || pending.current.has(id) || (!draft?.text?.trim() && !draft?.image && !draft?.voice)) return false;
+    pending.current.add(id);
+    setSending(v=>({...v,[id]:true}));
+    try {
+      if (!await enqueue(room,draft,first ? reply : null)) return false;
+      setDrafts(all=>all[id]===original ? {...all,[id]:{}} : all);
+      if (first && ref.current.active===id) setReply(value=>value===reply ? null : value);
+      return true;
+    } finally {
+      pending.current.delete(id);
+      setSending(v=>({...v,[id]:false}));
+    }
+  };
+
+  const managePending = async (item,discard=false) => {
+    try {
+      if (item.failed) await transport.outbox.run(async()=>{
+        const row=(await transport.outbox.list()).find(m=>m.key===item.key);
+        if (!row?.failed) return;
+        if (discard) await transport.outbox.remove(item.key);
+        else await transport.outbox.put({...row,failed:false,reason:''});
+      });
+      wakeQueue.current();
+      channel.current?.postMessage('outbox');
+    } catch { notify('Could not update this message. Check storage.'); }
+  };
+
+  useEffect(()=>{
+    if (!started || !transport.outbox) return;
+    let stopped=false, running=false, again=false, timer, delay=1500;
+    const current=()=>!stopped && alive.current && socket.auth?.uid===me._id;
+    const display=item=>setOutbox(all=>all.map(m=>m.key===item.key?item:m));
+    const accepted=(row,ack)=>{
+      const id=row.room, mid=row.id;
+      setReachable(true);
+      if (ref.current.active===id && !tombstones.current.has(mid) && !ref.current.prefs[id]?.removed?.includes(mid)) {
+        const message={_id:mid,room:id,sender:me,text:row.text,image:row.image,voice:row.voice,
+          localProof:row.packet.ratchet.proof,createdAt:ack.createdAt,replyTo:row.quote,
+          receipt:recentReceipts.current.get(mid)||'sent'};
+        setMsgs(all=>{
+          const list=all[id]||[];
+          if (list.some(m=>m._id===mid)) return all;
+          return {...all,[id]:[...list,message].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a._id.localeCompare(b._id))};
+        });
+      }
+      setOutbox(all=>all.filter(m=>m.key!==row.key));
+      drive.schedule();
+      channel.current?.postMessage('history');
+      channel.current?.postMessage('outbox');
+      if (!socket.connected || ack.duplicate) loadRooms();
+    };
+    async function pump() {
+      if (!current()) return;
+      clearTimeout(timer);
+      if (running) {again=true; return;}
+      running=true;
+      let retry=false;
+      try {
+        const items=await transport.outbox.list();
+        if (!current()) return;
+        setOutbox(items.map(row=>navigator.onLine===false && !row.failed ?
+          {...row,reason:'Saved on this device · waiting for network'} : row));
+        if (items.length && navigator.onLine!==false) {
+          retry=await flushOutbox({transport,rooms:()=>ref.current.rooms,display,current,accepted,
+            post:async packet=>(await api.post('/messages',packet,{timeout:packet.ciphertext.length>50000?45000:17000})).data});
+        }
+      } catch { if(current()) notify('Could not open the send queue. Check device storage.'); retry=true; }
+      finally {
+        running=false;
+        if (current() && (again||retry)) timer=setTimeout(pump,again?0:delay);
+        delay=retry ? Math.min(delay*2,30000) : 1500;
+        again=false;
+      }
+    }
+    wakeQueue.current=pump;
+    const resume=()=>{if (!document.hidden) pump();};
+    window.addEventListener('online',pump);
+    window.addEventListener('offline',pump);
+    document.addEventListener('visibilitychange',resume);
+    pump();
+    return ()=>{
+      stopped=true;clearTimeout(timer);
+      window.removeEventListener('online',pump);
+      window.removeEventListener('offline',pump);
+      document.removeEventListener('visibilitychange',resume);
+      wakeQueue.current=()=>{};
+    };
+  },[transport,started,me._id]);
+  useEffect(()=>{ if(rooms.length) wakeQueue.current(); },[rooms.length]);
 
   const batch = {
     picker: {rooms:rooms.filter(r => !prefs[r._id]?.locked),getView:r=>view(r,me),drafts,sending},
@@ -684,13 +720,13 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       return !!ack?.ok;
     },
     forward:(m,room,stillSelected) => {
-      const valid = () => alive.current && stillSelected() && socket.connected &&
+      const valid = () => alive.current && stillSelected() &&
         socket.auth?.uid === me._id && ref.current.active === active &&
         !ref.current.prefs[room._id]?.locked && !tombstones.current.has(m._id) &&
         !ref.current.prefs[active]?.removed?.includes(m._id);
       return queueForRoom(queues.current,room._id,()=>{
         if (!valid()) return false;
-        return transmit(room._id,null,false,forwardedContent(m),null,null,{room,valid});
+        return enqueue(room,forwardedContent(m),null);
       });
     }
   };
@@ -733,7 +769,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           if (android && !ref.current.settings.keepArchived && row.sender._id !== me._id
             && ref.current.prefs[row.room]?.archived) reopen.add(row.room);
           if (row.sender._id !== me._id && (document.hidden || ref.current.active !== row.room)
-            && !ref.current.prefs[row.room]?.muted && !ref.current.prefs[row.room]?.locked) incoming.push(row._id);
+            && !ref.current.prefs[row.room]?.muted && !ref.current.prefs[row.room]?.locked) {
+            const room=ref.current.rooms.find(r=>r._id===row.room);
+            incoming.push({id:row._id,room:row.room,name:row.sender.name,
+              group:room && room.type!=='dm' ? room.name : '',
+              text:ref.current.settings.previews ? preview(content).slice(0,360) : 'New message',at:Date.parse(row.createdAt)});
+          }
         }, running);
         if (!running()) return;
         failed = storageIssue = skipped > 0;
@@ -791,6 +832,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         if (!running()) return;
         clearTimeout(reconnect);
         setConn(true);
+        wakeQueue.current();
         if (connectedBefore) refreshHistory();
         schedule(0);
         if (connectedBefore) refreshDevice();
@@ -803,6 +845,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       },
       disconnect: reason => {
         if (reason === 'io server disconnect' && current()) return onLogout(false, true);
+        if (navigator.onLine === false) setReachable(false);
         setConn(false); setOnline(new Set()); setTyping({});
       },
       'rooms:refresh': loadRooms,
@@ -858,6 +901,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       },
       'message:deleted': ({ roomId, messageId, last }) => {
         tombstones.current.add(messageId);
+        if (ref.current.prefs[roomId]?.pinnedMessage===messageId) setFlag(roomId,{pinnedMessage:null});
         if (ref.current.prefs[roomId]?.stars?.includes(messageId)) savePrefs(data => toggleStar(data, roomId, messageId, true));
         setForward(m => m?._id === messageId ? null : m);
         transport.forget(messageId).catch(() => notify('Could not remove the encrypted copy on this device.'));
@@ -896,7 +940,30 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     // local lock and archive preferences have been loaded successfully.
     initialRooms.current = readHistory(api, '/rooms', {}, lifetime.current.signal);
     initialRooms.current.catch(()=>{});
-    transport.start().then(async () => {
+    const startDevice = async () => {
+      for (let n=0; current(); n++) {
+        try { await transport.start(); return; }
+        catch (error) {
+          const code=error.response?.status;
+          if (!error.isAxiosError || (code && code!==429 && code<500) || n>=3) throw error;
+          // Give temporary outages time to recover before showing a storage error.
+          await new Promise(resolve=>{
+            const signal=lifetime.current.signal;
+            function ready() {
+              clearTimeout(timer);
+              window.removeEventListener('online',ready);
+              signal.removeEventListener('abort',ready);
+              resolve();
+            }
+            const timer=setTimeout(ready,Math.min(8000,1200*2**n));
+            signal.addEventListener('abort',ready,{once:true});
+            window.addEventListener('online',ready,{once:true});
+          });
+          initialRooms.current=null;
+        }
+      }
+    };
+    startDevice().then(async () => {
       if (!alive) return;
       if (!await savePrefs()) throw new Error('Local privacy preferences unavailable.');
       if (!alive) return;
@@ -911,7 +978,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       loadRooms();
       stopMonitor = monitorConnection({
         socket, uid: identity.uid, offline: on.disconnect,
-        probe: async payload => (await api.post('/me/live', payload, { timeout: 7500 })).data,
+        probe: async payload => {
+          try { return (await api.post('/me/live',payload,{timeout:7500})).data; }
+          catch (err) { if (current()) setReachable(false); throw err; }
+        },
         snapshot() {
           const { active: roomId, msgs } = ref.current;
           const ids = (msgs[roomId] || []).filter(m => m.sender?._id === me._id && !m.deleted &&
@@ -919,6 +989,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           return { roomId, ids, curve: transport.device, presenceVersion };
         },
         apply({ online, receipts, pending }, version) {
+          setReachable(true);
           if (version === presenceVersion) setOnline(old => old.size === online.length && online.every(id => old.has(id)) ? old : new Set(online));
           const changed = receipts.filter(r => {
             const current = ref.current.msgs[r.roomId]?.find(m => m._id === r.messageId)?.receipt;
@@ -1022,6 +1093,16 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const names = r => typingNames(r,typing[r._id],me);
   const latestOpen=useRef(open);
   useLayoutEffect(()=>{ latestOpen.current=open; });
+  useEffect(()=>{
+    if (!android || !started) return;
+    const followNotice=()=>{
+      const id=takeNotice(me._id,rooms);
+      if (id && !ref.current.prefs[id]?.locked) latestOpen.current(id);
+    };
+    followNotice();
+    window.addEventListener('sandesh-notice',followNotice);
+    return ()=>window.removeEventListener('sandesh-notice',followNotice);
+  },[started,rooms,me._id]);
   const openFromList=useCallback(id=>latestOpen.current(id),[]);
   if (deviceError && modal === 'settings') return <div className="device-settings">
     <Suspense fallback={<PanelLoading/>}>
@@ -1102,7 +1183,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           {(archived || privateList) && <button className="ib" onClick={() => switchList(false)} aria-label="Back to chats"><ArrowLeft size={21} /></button>}
           <div className="side-title">
             <h2>{privateList ? 'Locked chats' : archived ? 'Archived' : 'Chats'}</h2>
-            <ConnectionStatus waiting={started && !conn}/>
+            <ConnectionStatus waiting={started && !conn && !reachable}/>
           </div>
           {privateList ? <button className="ib" aria-label="Lock and close" onClick={()=>switchList(false)}><Lock size={20}/></button> : <>
           {!archived && <button className="ib mobile-settings" aria-label="Archived chats" onClick={() => switchList(true)}><Archive size={20} /></button>}
@@ -1150,6 +1231,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             </button>}
           {privateList && <p className="locked-note"><Lock size={13}/>Locks when you leave this section</p>}
           {list.map(r=><ChatLine key={r._id} r={r} me={me} flags={prefs[r._id]}
+            queued={outbox.some(m=>m.room===r._id && m.failed) ? 'Could not send · tap to review' : outbox.some(m=>m.room===r._id) ? 'Waiting to send…' : ''}
             selected={active===r._id} draft={active===r._id ? null : drafts[r._id]}
             previews={settings.previews} typing={typing[r._id]} online={online}
             open={openFromList} search={search} setOptions={setOptions}/>)}
@@ -1187,7 +1269,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             transport={transport}
             submitTiming={payload=>submitTiming(room,drafts[active],payload)}
             outbox={outbox.filter(m => m.room === active)}
-            discardPending={key => setOutbox(all => all.filter(m => m.key !== key))}
+            managePending={managePending}
             onAway={away => {
               if (away) awayRoom.current = active;
               else if (awayRoom.current === active) {
@@ -1207,18 +1289,24 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             draft={drafts[active] || {}}
             updateDraft={patch => changeDraft(room._id, patch)}
             sending={sending[active]}
-            outgoingVoice={outgoingVoice[active]}
+
             onSend={(media, first) => sendDraft(room._id, media, first)}
             names={names(room)}
             online={online}
             settings={settings}
-            reconnecting={started && !conn}
+            reconnecting={started && !conn && !reachable}
             covered={!!(modal || lightbox || forward || options || sync)}
             wallpaper={chatWall || settings}
             reply={reply}
             setReply={setReply}
             onBack={() => { setModal(null); setReply(null); setActive(null); }}
             stars={prefs[active]?.stars || noStars}
+            pinned={prefs[active]?.pinnedMessage}
+            pinMessage={async m=>{
+              const pinnedMessage=m && prefs[active]?.pinnedMessage!==m._id ? m._id : null;
+              if(await setFlag(active,{pinnedMessage})) notify(pinnedMessage?'Message pinned on this device':'Message unpinned');
+            }}
+            quickReply={async (quote,text)=>{ if(await enqueue(room,{text},quote)) notify('Reply queued'); }}
             onStar={id => savePrefs(data => toggleStar(data, room._id, id))}
             onForward={setForward}
             onInfo={() => togglePanel('info')}
@@ -1286,7 +1374,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         <NewChat me={me} selfButton={selfButton(add)} onClose={() => setModal(null)} onDone={add} notify={notify} />
       )}
       {modal === 'info' && room && (
-        <RoomInfo
+        <RoomInfo onPhoto={setLightbox}
           locked={!!prefs[room._id]?.locked} toggleLock={() => askLock(room._id)}
           onWallpaper={() => setModal('wallpaper')}
           wallpaper={chatWall || settings}
@@ -1334,7 +1422,7 @@ function Pane({
   draft,
   updateDraft,
   sending,
-  batch, outgoingVoice, outbox, discardPending, onAway, onRemove,
+  batch, outbox, managePending, onAway, onRemove,
   onSend,
   names,
   online,
@@ -1350,7 +1438,7 @@ function Pane({
   notify,
   onZoomImage,
   onForward,
-  stars,
+  stars, pinned, pinMessage, quickReply,
   onStar,
 }) {
   const v = view(room, me);
@@ -1463,7 +1551,7 @@ function Pane({
     }
     if (stick.current) el.scrollTop = el.scrollHeight;
     if (stick.current && away) follow();
-  }, [msgs?.length, msgs?.at(-1)?._id, outgoingVoice, outbox.length, incoming[0]?._id]);
+  }, [msgs?.length, msgs?.at(-1)?._id, outbox.length, incoming[0]?._id]);
 
   // Android IME, multiline input, image loads and the reply bar all resize
   // the list. Follow the bottom only while the reader is already there.
@@ -1597,7 +1685,8 @@ function Pane({
   const waiting = room.members.some(m => !m.publicKey);
   const byId = useMemo(() => new Map(msgs?.map(m => [m._id, m])), [msgs]);
 
-  const pick = useMessageSelection({msgs,stars,me,self:v.self,notify,reply:chooseReply,batch,
+  const pick = useMessageSelection({msgs,stars,me,self:v.self,notify,reply:chooseReply,batch:{...batch,original:jump},
+    more:m=>setActionId(m._id),pin:pinMessage,pinned,quick:quickReply,
     edit: message=>setTiming({mode:'edit',message}),
     start:() => {
       ta.current?.blur();
@@ -1701,14 +1790,14 @@ function Pane({
               m.text && <RichText text={m.text} />
             )}
 
-            <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, HH:mm')}>
-              {!m.deleted && m.editedAt && <small className="edited-label" title={format(new Date(m.editedAt),'d MMM, HH:mm')}>Edited</small>}
+            <time dateTime={m.createdAt} title={format(d, 'd MMM yyyy, h:mm a')}>
+              {!m.deleted && m.editedAt && <small className="edited-label" title={format(new Date(m.editedAt),'d MMM, h:mm a')}>Edited</small>}
               {stars.includes(m._id) && !m.deleted && <Star size={12} aria-label="Starred" fill="currentColor" />}
               {available ? <button type="button" className="bubble-meta" onClick={options}
-                aria-haspopup="dialog" aria-label={[format(d, 'HH:mm'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
+                aria-haspopup="dialog" aria-label={[format(d, 'h:mm a'), stage && receiptLabel(stage, isGroup), 'Message options'].filter(Boolean).join(' · ')}>
                 {stage && <Receipt stage={stage} group={isGroup} />}
-                {format(d, 'HH:mm')}
-              </button> : format(d, 'HH:mm')}
+                {format(d, 'h:mm a')}
+              </button> : format(d, 'h:mm a')}
             </time>
           </div>
           {!android && !selecting && available && <button className="msg-more" aria-label="Message options"
@@ -1732,7 +1821,7 @@ function Pane({
     <>
       <Suspense fallback={<PanelLoading media/>}>
       {photos && <PhotoStudio photos={photos} caption={text} recipient={v.self ? 'Message yourself' : v.title}
-        disabled={waiting || reconnecting} close={() => setPhotos(null)}
+        disabled={waiting} close={() => setPhotos(null)}
         send={(media, first) => { stick.current = true; return onSend(media, first); }}/>}
       {(gallery || camera) && <MediaPicker initialCamera={camera} recent={recent}
         close={() => {setCamera(false);setGallery(false);}}
@@ -1745,6 +1834,7 @@ function Pane({
         submit={async payload=>{try { await submitTiming(payload); } finally { if (!payload.original) schedule.load(); }}}/>}
       {action && !action.deleted && <MessageOptions select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         edit={canEdit(action,me._id) && !recording ? ()=>{setActionId(null);setTiming({mode:'edit',message:action});} : null}
+        pinned={pinned===actionId} pin={()=>{pinMessage(action);setActionId(null);}}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
         removeHere={() => {
           setActionId(null);
@@ -1783,6 +1873,12 @@ function Pane({
           : room.type === 'public' ? 'End-to-end encrypted · Anyone can join this public room'
           : 'End-to-end encrypted'}
       </button>
+      {pinned && !finding && !pick.active && !byId.get(pinned)?.deleted &&
+        <div className="pinned-text">
+          <button onClick={()=>jump(pinned)}><PinIcon size={16}/><span><strong>Pinned on this device</strong>
+            <span dir="auto">{byId.has(pinned) ? preview(byId.get(pinned)) : 'Load earlier messages to view'}</span></span></button>
+          <button aria-label="Unpin message" onClick={()=>pinMessage(null)}><X size={16}/></button>
+        </div>}
       {finding && <div className="find-messages">
         <label className="search"><input autoFocus value={query} placeholder="Find in loaded messages"
           aria-label="Find in loaded messages" onChange={e => { setQuery(e.target.value); setMatch(0); }}
@@ -1821,32 +1917,25 @@ function Pane({
           <Loader2 className="spin" size={15}/> Loading messages…
         </div>}
         {historyError && <LoadError message={historyError} retry={onRetry}/>}
-        {msgs?.length === 0 && !outbox.length && !outgoingVoice && <div className="none">{v.self
+        {msgs?.length === 0 && !outbox.length && <div className="none">{v.self
           ? 'Keep notes, photos and voice messages here for yourself.' : 'Send the first message'}</div>}
         {bubbles}
         {outbox.filter(item => !byId.has(item.id)).map(item =>
           <div key={item.key} className="row mine first outbox-row">
             <div className="bub">
               {item.quote && <div className="quote"><b>{item.quote.sender.name}</b><span>{preview(item.quote)}</span></div>}
-              <RichText text={item.text}/>
-              {item.failed ? <div className="send-failure">
-                <span>Send unconfirmed</span>
-                <button disabled={!!(text || voice || pendingImg || recording)} onClick={() => {
-                  updateDraft({text:item.text});
-                  if (byId.has(item.quote?._id)) setReply(byId.get(item.quote._id));
-                  discardPending(item.key);
-                  focusInput();
-                }}>Edit</button>
-                <button aria-label="Discard unsent message" onClick={() => discardPending(item.key)}><X size={15}/></button>
-              </div> : <time className="pending-time" role="status" aria-label="Sending">
-                <Loader2 size={15} className="spin"/>{format(new Date(item.createdAt),'HH:mm')}
+              {item.image && <img className="pending-photo" src={item.image} alt="Queued photo"/>}
+              {item.voice && <VoicePlayer voice={item.voice}/>}
+              {item.text && <RichText text={item.text}/>}
+              {item.failed || item.reason ? <div className="send-failure">
+                <span>{item.reason || 'Not sent'}</span>
+                <button onClick={()=>managePending(item)}>Retry</button>
+                {item.failed && <button aria-label="Discard unsent message" onClick={()=>managePending(item,true)}><X size={15}/></button>}
+              </div> : <time className="pending-time" role="status" aria-label="Waiting to send">
+                <Loader2 size={15} className="spin"/>{format(new Date(item.createdAt),'h:mm a')}
               </time>}
             </div>
           </div>)}
-        {outgoingVoice && !msgs?.some(m => m.voice?.data === outgoingVoice.data) &&
-          <div className="row mine first"><div className="bub voice-sending" role="status">
-            <VoicePlayer voice={outgoingVoice}/><small><Loader2 size={12} className="spin"/> Sending…</small>
-          </div></div>}
       </div>
 
       {/* Composer Footer */}
@@ -1871,7 +1960,7 @@ function Pane({
           </>}
           <ArrowDown size={16}/>
         </button>}
-        {voice && !outgoingVoice && <div className="pending-img-bar">
+        {voice && <div className="pending-img-bar">
           <VoicePlayer voice={voice} />
           <button className="ib" aria-label="Discard voice note" disabled={sending} onClick={() => updateDraft({ voice: null })}><Trash2 size={18} /></button>
         </div>}
@@ -1944,7 +2033,7 @@ function Pane({
           {/* Photo / Image Attachment Button */}
           <button
             className="ib"
-            disabled={sending || preparing || !!voice || outbox.some(m => !m.failed)}
+            disabled={sending || preparing || !!voice}
             onClick={() => {
               setEmoji(false);
               setGallery(true);
@@ -1979,17 +2068,12 @@ function Pane({
             placeholder={pendingImg ? 'Add a caption…' : 'Write a message'}
           />
 
-          {text.trim() && !pendingImg && !voice && !reply && !preparing && !recording &&
-            <button type="button" className="ib" aria-label="Schedule message" title="Schedule message"
-              disabled={waiting || sending} onClick={()=>{setEmoji(false);setTiming({mode:'schedule',text});}}>
-              <CalendarClock size={21} strokeWidth={1.7}/>
-            </button>}
           {text.length >= 1800 && <small className="remaining">{2000 - text.length}</small>}
           {!text.trim() && !pendingImg && !voice && !preparing && <button type="button" className="ib"
-            aria-label="Open camera" title="Camera" disabled={sending || !!outbox.find(m=>!m.failed)}
+            aria-label="Open camera" title="Camera" disabled={sending}
             onClick={() => {setEmoji(false);setGallery(false);setCamera(true);}}><Camera size={21} strokeWidth={1.65}/></button>}
           {!text.trim() && !pendingImg && !voice && !preparing
-            ? <VoiceButton disabled={waiting || sending || outbox.some(m => !m.failed)} recording={recording} notify={notify}
+            ? <VoiceButton disabled={waiting || sending} recording={recording} notify={notify}
                 onStart={() => {setGallery(false);setEmoji(false);setRecording(true);}}
                 cancel={() => setRecording(false)}
                 onReady={async (clip, auto) => {
@@ -1997,28 +2081,26 @@ function Pane({
                   stick.current = true;
                   if (!auto || !await onSend({voice:clip, text:''})) updateDraft({voice:clip});
                 }}/>
-            : <button
-            className="send"
-            onPointerDown={e => { if (document.activeElement === ta.current) e.preventDefault(); }}
-            onMouseDown={e => e.preventDefault()}
-            onClick={() => { setGallery(false); send(); }}
-            disabled={waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)}
-            aria-label="Send"
-          >
-            {sending || preparing ? <Loader2 className="spin" size={20} /> : <SendHorizontal size={20} strokeWidth={1.8} />}
-          </button>}
+            : <SendControl input={ta} busy={sending || preparing}
+              onSend={()=>{setGallery(false);send();}}
+              onSchedule={text.trim() && !pendingImg && !voice && !reply && !recording ?
+                ()=>{ setEmoji(false); setTiming({mode:'schedule',text}); } : null}
+              disabled={waiting || sending || preparing || (!text.trim() && !pendingImg && !voice)}/>}
         </div>
       </>}</footer>
     </>
   );
 }
 
-function RoomInfo({ locked, toggleLock, onWallpaper, wallpaper, inherited, muted, toggleMute, room, me, online, onClose, onLeave, notify }) {
+function RoomInfo({ onPhoto, locked, toggleLock, onWallpaper, wallpaper, inherited, muted, toggleMute, room, me, online, onClose, onLeave, notify }) {
   const v = view(room, me);
   return (
     <SidePanel right title={v.self ? 'Message yourself' : room.type === 'dm' ? 'Contact info' : 'Room info'} close={onClose}>
       <div className="infohead">
-        <Avatar name={v.self ? me.name : v.title} color={v.color} avatar={v.avatar} size={84} />
+        {room.type==='dm' && !v.self && v.avatar ?
+          <button className="expand-avatar" aria-label="View profile photo" onClick={()=>onPhoto(v.avatar)}>
+            <Avatar name={v.title} color={v.color} avatar={v.avatar} size={84}/>
+          </button> : <Avatar name={v.self ? me.name : v.title} color={v.color} avatar={v.avatar} size={84} />}
         <h3 dir="auto">{v.title}</h3>
         <span className="tag">
           {room.type === 'dm' ? (

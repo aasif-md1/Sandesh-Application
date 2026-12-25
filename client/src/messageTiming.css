@@ -15,3 +15,10 @@
 .schedule-bar span { margin-left:auto; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .schedule-bar strong { flex-shrink:0; }
 .bub time .edited-label { font-size:11px; font-style:italic; margin-right:3px; }
+.timing-form .clock-fields select { flex:1; min-width:0; padding:11px 8px; background:var(--panel2); border:1px solid var(--line); border-radius:12px; color:var(--tx); font:inherit; }
+.cbox .send { touch-action:none; user-select:none; -webkit-touch-callout:none; position:relative; }
+.send .hold-track { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; transform:rotate(-90deg); }
+.hold-track circle { stroke:#fff; stroke-width:2; stroke-linecap:round; stroke-dasharray:1; animation:hold-arc 2.55s linear .45s both; }
+@keyframes hold-arc { from { stroke-dashoffset:1; opacity:0 } 3% { opacity:.95 } to {stroke-dashoffset:0;opacity:1} }
+.infohead .expand-avatar { border-radius:50%; display:inline-flex; padding:0; cursor:zoom-in; background:none; }
+.bub time,.rend time { white-space:nowrap; }

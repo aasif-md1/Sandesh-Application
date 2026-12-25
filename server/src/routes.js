@@ -1,6 +1,7 @@
 import { clustered, rateStore } from './cloud.js';
 import { attachDrive, driveOAuth } from './drive.js';
-import { settle } from './delivery.js';
+import { submitPacket } from './publish.js';
+import { settle, confirmViews } from './delivery.js';
 import { attachDevices } from './devices.js';
 import { deliverArchive } from './history.js';
 import { enrollment, authorizeDevice } from './encryption.js';
@@ -89,7 +90,33 @@ api.patch('/me', limit(40), profileBody, wrap(async (req, res) => {
   res.json(myProfile(u));
 }));
 
+// A signed envelope may be retried after a lost response or process restart.
+api.post('/messages', limit(60,{windowMs:10000}), json({limit:'4mb',inflate:false}), wrap(async(req,res)=>{
+  const result = await submitPacket(req.app.get('io'),req.uid,req.body);
+  res.status(result.ok ? 200 : 409).json(result);
+}));
+
 api.use(smallBody);
+api.post('/me/seen',limit(90,{windowMs:60000}),wrap(async(req,res)=>{
+  const {roomId,ids} = req.body || {};
+  if (!validId(roomId) || !Array.isArray(ids) || !ids.length || ids.length>40 || !ids.every(validId))
+    return bad(res,'Invalid message selection.');
+  const room = await Room.findOne({_id:roomId,members:req.uid}).select('joinedAt reads');
+  if (!room) return res.sendStatus(403);
+  const joined = room.joinedAt?.get(req.uid);
+  const rows = await Message.find({room:roomId,$or:ids.map(_id=>({_id})),deleted:{$ne:true}}).select('_id sender createdAt').lean();
+  const incoming = rows.filter(m=>String(m.sender?._id || m.sender)!==req.uid && (!joined || new Date(m.createdAt)>=new Date(joined)));
+  if (!incoming.length) return bad(res,'Messages no longer available.',404);
+  const io = req.app.get('io');
+  if (await User.findOne({_id:req.uid,hideActivity:{$ne:true}}).select('_id'))
+    await confirmViews(io,req.uid,roomId,incoming.map(m=>String(m._id)));
+  // Do not mark messages that arrived after this notification as read.
+  const at = new Date(Math.max(...incoming.map(m=>+new Date(m.createdAt)))).toISOString();
+  const field = 'reads.'+req.uid;
+  await Room.updateOne({_id:roomId,members:req.uid,$or:[{[field]:{$lt:at}},{[field]:{$exists:false}}]},{$set:{[field]:at}});
+  io.to('user:'+req.uid).emit('rooms:refresh');
+  res.json({ok:true});
+}));
 api.patch('/me/activity', limit(30), wrap(async (req, res) => {
   const hidden = req.body?.hidden;
   if (typeof hidden !== 'boolean') return bad(res, 'Choose your activity preference.');
@@ -330,6 +357,12 @@ api.get('/rooms/:id/messages', wrap(async (req, res) => {
   const joined = membership.joinedAt?.get(req.uid);
   if (joined) filter.$and = [{ createdAt: { $gte: new Date(joined) } }];
   const { before, beforeId } = req.query;
+  if (req.query.ids!==undefined) {
+    const ids=typeof req.query.ids==='string' ? req.query.ids.split(',') : [];
+    if (!ids.length || ids.length>8 || !ids.every(validId) || before!==undefined)
+      return bad(res,'Invalid notification selection.');
+    filter.$or=ids.map(_id=>({_id}));
+  }
   if (before !== undefined) {
     if (typeof before !== 'string' || !Number.isFinite(Date.parse(before)) || (beforeId && !validId(beforeId))) {
       return bad(res, 'Invalid message cursor.');
