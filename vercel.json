@@ -13,7 +13,7 @@
     "api/live.mjs": { "maxDuration": 300, "includeFiles": "client/public/apple-touch-icon.png" }
   },
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/live" }
+    { "source": "/api/((?!due$).*)", "destination": "/api/live" }
   ],
   "headers": [
     { "source": "/assets/:path*", "headers": [
