@@ -85,8 +85,7 @@ function PinForm({uid,kind,mode,done,legacyIdentity,action,initialReset=false,ca
   </CredentialForm>;
 }
 
-// A visible lock owns one attempt at a time. No biometric prompt is queued
-// behind the lock screen while Sandesh is in the background.
+// Both locks start on the keypad. Only a fingerprint button starts a scan.
 function Unlock({uid,kind,done,signOut}) {
   const [digits,setDigits]=useState('');
   const [error,setError]=useState('');
@@ -96,15 +95,12 @@ function Unlock({uid,kind,done,signOut}) {
   const [confirmExit,setConfirmExit]=useState(false);
   const input=useRef();
   const attempt=useRef(null);
-  const automatic=useRef();
   const active=useRef(false);
   const app=kind==='app';
   const label=labels[kind];
   usePhoneBack(55,reset ? ()=>setReset(false) : confirmExit ? ()=>setConfirmExit(false) : null);
-  const stopAuto=()=>clearTimeout(automatic.current);
   async function unlock(pin) {
-    stopAuto();
-    if (attempt.current || !active.current || document.hidden) return;
+    if ((!pin && !bio) || attempt.current || !active.current || document.hidden) return;
     const task=new AbortController();
     attempt.current=task;
     setBusy(pin?'pin':'scan');
@@ -134,32 +130,25 @@ function Unlock({uid,kind,done,signOut}) {
     active.current=true;
     if (!android) input.current?.focus({preventScroll:true});
     const visibility=()=>{
-      stopAuto();
-      if (document.hidden) {
-        attempt.current?.abort();
-        setDigits('');
-        setError('');
-        setConfirmExit(false);
-      } else if (bio && !reset && !confirmExit) {
-        automatic.current=setTimeout(()=>unlock(),350);
-      }
+      if (!document.hidden) return;
+      attempt.current?.abort();
+      setDigits('');
+      setError('');
+      setConfirmExit(false);
     };
     document.addEventListener('visibilitychange',visibility);
-    if (bio && !reset && !confirmExit && !digits) visibility();
     return ()=>{
       active.current=false;
       document.removeEventListener('visibilitychange',visibility);
-      stopAuto();
       attempt.current?.abort();
     };
-  },[uid,kind,bio,reset,confirmExit]);
+  },[uid,kind,reset,confirmExit]);
   useEffect(()=>{
     let stale=false;
     if (android && !reset) hasFingerprint(uid,kind).then(v=>{if(!stale) setBio(v);}).catch(()=>{});
     return ()=>{stale=true;};
   },[uid,kind,reset]);
   function enter(value) {
-    stopAuto();
     if (attempt.current || document.hidden) return;
     const next=value.replace(/\D/g,'').slice(0,6);
     setDigits(next);
@@ -184,7 +173,7 @@ function Unlock({uid,kind,done,signOut}) {
         {bio ? <Fingerprint size={52} strokeWidth={1.55}/> : <LockKeyhole size={34} strokeWidth={1.6}/>}
       </button>
       {app && <h2>Sandesh is locked</h2>}
-      <p aria-live="polite">{busy==='scan'?'Waiting for fingerprint…':busy?'Checking PIN…':bio?'Use fingerprint or enter your '+kind+' PIN':'Enter your '+kind+' PIN'}</p>
+      <p aria-live="polite">{busy==='scan'?'Waiting for fingerprint…':busy?'Checking PIN…':bio?'Tap the fingerprint or enter your '+kind+' PIN':'Enter your '+kind+' PIN'}</p>
       <label className={'unlock-dots'+(error?' invalid':'')}>
         <input ref={input} type="password" aria-label={label} autoComplete="off" inputMode="none"
           maxLength={6} value={digits} readOnly={!!busy} onChange={e=>enter(e.target.value)}

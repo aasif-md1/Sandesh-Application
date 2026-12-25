@@ -98,9 +98,11 @@ test('Android routes handle Back in order and document exports send the complete
   const uid='bio-test', ac=new AbortController(), secrets=new Map();
   const signal=ac.signal;
   let outcome='normal';
+  const scans=[];
   port.postMessage = value=>{
     assert.ok(value.startsWith('bio:'));
     const {op,kind,alias,id,secret}=JSON.parse(value.slice(4));
+    if (op==='open') scans.push(kind);
     const key=kind+alias;
     let answer;
     if(op==='seal') {
@@ -130,7 +132,7 @@ test('Android routes handle Back in order and document exports send the complete
   outcome='normal';
   await pins.verifyFingerprint(uid,'app',signal);
   assert.deepEqual(await pins.openResume(uid,ticket),{version:1});
-  const {AppGate}=await vite.ssrLoadModule('/src/PinLock.jsx');
+  const {AppGate,PinDialog}=await vite.ssrLoadModule('/src/PinLock.jsx');
   const renderLock=key=>act(async()=>root.render(createElement(AppGate,{key,uid,onPolicy:()=>{},signOut:()=>{}},'Open inbox')));
   const waitFor=async check=>{
     for(let i=0;i<150 && !check();i++) await act(()=>new Promise(resolve=>setTimeout(resolve,20)));
@@ -138,6 +140,13 @@ test('Android routes handle Back in order and document exports send the complete
   };
   const $=selector=>document.querySelector(selector);
   const tap=label=>act(async()=>$('[aria-label="'+label+'"]').click());
+  // Wait beyond the old delayed auto-prompt, including after foregrounding.
+  const checkKeypad=async expected=>{
+    await act(()=>new Promise(resolve=>setTimeout(resolve,500)));
+    assert.deepEqual(scans,expected);
+    assert.equal($('[aria-label="1"]').disabled,false);
+  };
+  scans.length=0;
   let hidden=true;
   Object.defineProperty(document,'hidden',{get:()=>hidden,configurable:true});
   pins.dropPinKey();
@@ -147,8 +156,11 @@ test('Android routes handle Back in order and document exports send the complete
   assert.equal(await pins.openResume(uid,ticket),null);
   hidden=false;
   await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  await checkKeypad([]);
+  await tap('Use fingerprint');
   await waitFor(()=>$('[role=alert]'));
   assert.match($('[role=alert]').textContent,/PIN/);
+  await checkKeypad(['app']);
   for (const n of '920537') await tap(n);
   await waitFor(()=>$('[role=alert]')?.textContent.includes('Incorrect'));
   assert.equal($('.unlock-dots .filled'),null);
@@ -159,8 +171,25 @@ test('Android routes handle Back in order and document exports send the complete
   outcome='normal';
   await renderLock('finger');
   await waitFor(()=>$('.biometric'));
+  await checkKeypad(['app']);
+  await tap('Scan fingerprint');
   await waitFor(()=>document.body.textContent.includes('Open inbox'));
   assert.deepEqual(await pins.openResume(uid,ticket),{version:1});
+  let opened=false;
+  await act(async()=>root.render(createElement(PinDialog,{
+    uid,kind:'chat',mode:'verify',allowBio:true,close:()=>{},done:()=>{opened=true;}
+  })));
+  await waitFor(()=>$('.biometric'));
+  await checkKeypad(['app','app']);
+  await tap('3');
+  for (hidden of [true,false]) await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  assert.equal($('.unlock-dots .filled'),null);
+  await checkKeypad(['app','app']);
+  assert.equal(opened,false);
+  await tap('Use fingerprint');
+  await waitFor(()=>opened);
+  assert.deepEqual(scans,['app','app','chat']);
+  await act(async()=>root.render(null));
   await pins.setFingerprint(uid,'chat','920537',false,signal);
   await assert.rejects(pins.verifyFingerprint(uid,'chat',signal));
   assert.equal(await pins.hasFingerprint(uid,'app'),true);
