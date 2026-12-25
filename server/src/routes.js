@@ -11,7 +11,7 @@ import rateLimit from 'express-rate-limit';
 import { User, Room, Message, withRefs, nextCode } from './models.js';
 import { endSession, startSession, requireAuth, revokeSessions, getBrowser, saveBrowser } from './auth.js';
 import { photo, safeImage, presentMessage, validId } from './media.js';
-import { syncPresence } from './socket.js';
+import { syncPresence, liveSnapshot } from './socket.js';
 
 export const api = Router();
 const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
@@ -103,6 +103,10 @@ api.patch('/me/activity', limit(30), wrap(async (req, res) => {
   res.json({ hidden });
 }));
 attachDevices(api, wrap, limit);
+api.post('/me/live', wrap(async (req, res) => {
+  const result = await liveSnapshot(req.app.get('io'), req.uid, req.body || {});
+  res.status(result.error ? 400 : 200).json(result);
+}));
 attachDrive(api, limit);
 api.post('/me/browser', limit(15), wrap(async (req, res) => {
   const { browser, loginHash, wrappedRecovery, authorization } = req.body || {};

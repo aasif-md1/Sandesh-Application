@@ -5,6 +5,7 @@ import { readSession } from './auth.js';
 import { curveId, validateEnvelope } from './encryption.js';
 import { receiptStage, validId } from './media.js';
 import { confirmViews } from './delivery.js';
+import { wakePhones } from './push.js';
 
 const roomNames = socket => [...socket.rooms].filter(key => key.startsWith('room:'));
 const occupants = (io, name) => [...(io.sockets.adapter.rooms.get(name) || [])]
@@ -25,6 +26,25 @@ export async function syncPresence(io, id) {
   if (!clustered) return io.to(key).emit('presence:room', await visible(occupants(io, key)));
   const room = await Room.findById(id).select('members');
   if (room) io.to(key).emit('presence:room', await visible(await online(room.members)));
+}
+
+export async function liveSnapshot(io, uid, { roomId, ids = [], curve }) {
+  if (!Array.isArray(ids) || ids.length > 64 || !ids.every(validId) ||
+      (ids.length && !validId(roomId)) || (curve != null && !curveId(curve))) {
+    return { error: 'Invalid status request.' };
+  }
+  const rooms = await Room.find({ members: uid }).select('members');
+  const peers = [...new Set(rooms.flatMap(r => r.members.map(String)))];
+  const allowed = ids.length && rooms.some(r => String(r._id) === roomId);
+  const [present, rows, pending] = await Promise.all([
+    clustered ? online(peers) : peers.filter(id => io.sockets.adapter.rooms.has('user:' + id)),
+    allowed ? Message.find({ room: roomId, sender: uid, deleted: { $ne: true },
+      $or: ids.map(_id => ({ _id })) }).select('_id waitingFor unseenBy').lean() : [],
+    curve ? Message.find({ pending: uid + ':' + curve }).select('_id').limit(1).lean() : [],
+  ]);
+  const receipts = rows.map(row => ({ roomId, messageId: String(row._id), receipt: receiptStage(row) }))
+    .filter(r => r.receipt);
+  return { online: await visible(present), receipts, pending: !!pending.length };
 }
 
 export function attachSockets(io) {
@@ -51,7 +71,7 @@ export function attachSockets(io) {
     s.join('session:' + s.session.id);
     const presenceId = 'online:' + s.id;
     // Expire orphaned worker records. Refresh only after a real client pong.
-    const expires = () => new Date(Date.now() + 17000);
+    const expires = () => new Date(Date.now() + 32000);
     let lastPong = 0;
     function heartbeat(packet) {
       if (packet.type !== 'pong' || Date.now() - lastPong < 7000 || !s.connected) return;
@@ -93,7 +113,7 @@ export function attachSockets(io) {
       const shared = await visible(list);
       s.emit('presence:list', shared);
       if (names.length && shared.includes(uid)) s.to(names).emit('presence', { uid, online: true });
-    })().catch(() => s.disconnect(true));
+    })().catch(() => s.conn.close());
 
     // Share quotas across tabs and reconnects for each signed-in account.
     function handle(event, fn) {
@@ -125,25 +145,10 @@ export function attachSockets(io) {
     // A broadcast can be lost during reconnects or between server workers.
     // Reconcile metadata only, limited to this member and their own outgoing messages.
     let lastSync = 0;
-    handle('live:sync', async ({ roomId, ids = [], curve }) => {
-      if (!Array.isArray(ids) || ids.length > 64 || !ids.every(validId) ||
-          (ids.length && !validId(roomId)) || (curve != null && !curveId(curve))) {
-        return { error: 'Invalid status request.' };
-      }
+    handle('live:sync', payload => {
       if (Date.now() - lastSync < 1000) return { retry: true };
       lastSync = Date.now();
-      const rooms = await Room.find({ members: uid }).select('members');
-      const peers = [...new Set(rooms.flatMap(r => r.members.map(String)))];
-      const allowed = ids.length && rooms.some(r => String(r._id) === roomId);
-      const [present, rows, pending] = await Promise.all([
-        clustered ? online(peers) : peers.filter(id => io.sockets.adapter.rooms.has('user:' + id)),
-        allowed ? Message.find({ room: roomId, sender: uid, deleted: { $ne: true },
-          $or: ids.map(_id => ({ _id })) }).select('_id waitingFor unseenBy').lean() : [],
-        curve ? Message.find({ pending: uid + ':' + curve }).select('_id').limit(1).lean() : [],
-      ]);
-      const receipts = rows.map(row => ({ roomId, messageId: String(row._id), receipt: receiptStage(row) }))
-        .filter(r => r.receipt);
-      return { online: await visible(present), receipts, pending: !!pending.length };
+      return liveSnapshot(io, uid, payload);
     });
 
     handle('message:send', async payload => {
@@ -182,6 +187,7 @@ export function attachSockets(io) {
       // The cross-worker adapter persists broadcasts briefly. Never put a
       // message envelope there. Each browser pulls its authenticated queue.
       io.to('room:' + roomId).emit('message:available', { roomId, messageId });
+      wakePhones(others, pending).catch(e => console.warn('Phone wake unavailable', e.status || 'network'));
       return { ok: true, createdAt: m.createdAt };
     });
 

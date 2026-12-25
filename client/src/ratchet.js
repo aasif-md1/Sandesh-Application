@@ -457,5 +457,6 @@ export function createTransport(identity, pin, request, store = browserStore) {
   }
 
   return { start, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
+    bindPhone: () => request('/me/delivery', { curve: device, token: deliveryToken, bindPhone: true }),
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

@@ -396,9 +396,9 @@ export const LocalMessage = {
   async countDocuments(filter = {}) {
     return store.messages.filter(m => matches(m, filter)).length;
   },
-  async confirmViews(filter, uid) {
+  async confirmViews(filter, uid, field = 'unseenBy') {
     for (const row of store.messages) {
-      if (matches(row, filter)) row.unseenBy = row.unseenBy.filter(id => id !== uid);
+      if (matches(row, filter)) row[field] = row[field].filter(id => id !== uid);
     }
     persist();
   },

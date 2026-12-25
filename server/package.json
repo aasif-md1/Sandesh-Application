@@ -12,6 +12,7 @@
   "dependencies": {
     "@clerk/backend": "^3.41.0",
     "@socket.io/mongo-adapter": "^0.4.0",
+    "@vercel/oidc": "^6.0.8",
     "bcryptjs": "^2.4.3",
     "cookie": "^2.0.2",
     "dotenv": "^16.4.5",

@@ -3,7 +3,7 @@
   "framework": null,
   "regions": ["bom1"],
   "installCommand": "npm ci --prefix server --omit=dev && npm ci --prefix client --include=dev",
-  "buildCommand": "VITE_HOSTED=1 npm --prefix client run build",
+  "buildCommand": "VITE_HOSTED=1 npm --prefix client run build && node server/src/verify-push.js",
   "outputDirectory": "client/dist",
   "functions": {
     "api/live.mjs": { "maxDuration": 300, "includeFiles": "client/public/apple-touch-icon.png" }

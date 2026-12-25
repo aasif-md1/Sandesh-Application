@@ -801,6 +801,25 @@ export function runChatTests(mongo) {
       assert.deepEqual((await status(b)).receipts, []);
       const events = [];
       a.on('message:receipts', batch => events.push(...batch.filter(x => x.roomId === roomId)));
+      // Receipt from a locked Android phone must not delete the encrypted inbox.
+      const background = (user, body = {}) => request('/me/background', user, body);
+      assert.equal((await background(chris)).status, 403);
+      await transports.get(chris).bindPhone();
+      const pending = (await background(chris)).result.rows;
+      const item = pending.find(row => row.id === packet.messageId);
+      assert.equal(item.ciphertext, packet.ciphertext);
+      assert.equal((await page(alice)).receipt, 'sent');
+      const receipt = { received: [{ id: item.id, ticket: item.ticket }] };
+      assert.equal((await background(bob, receipt)).status, 403);
+      assert.equal((await background(chris, { received: [{ id: item.id, ticket: '0'.repeat(64) }] })).status, 403);
+      assert.equal((await page(alice)).receipt, 'sent');
+      assert.equal((await background(chris, receipt)).status, 200);
+      assert.equal((await background(chris, receipt)).status, 200);
+      assert.equal((await page(alice)).receipt, 'delivered');
+      assert.equal((await page(chris)).ciphertext, packet.ciphertext);
+      const probe = await request('/me/live', alice, { roomId, ids });
+      assert.equal(probe.result.receipts[0].receipt, 'delivered');
+      assert.deepEqual((await request('/me/live', bob, { roomId, ids })).result.receipts, []);
       await transports.get(chris).receive();
       const delivered = await page(alice);
       assert.equal(delivered.receipt, 'delivered');

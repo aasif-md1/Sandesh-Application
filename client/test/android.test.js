@@ -166,6 +166,14 @@ test('Android routes handle Back in order and document exports send the complete
   assert.equal($('.unlock-dots .filled'),null);
   assert.equal(await pins.openResume(uid,ticket),null);
   for (const n of '395072') await tap(n);
+  await waitFor(()=>$('.unlock.unlocked'));
+  hidden=true;
+  await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  await waitFor(()=>!$('.unlock.unlocked'));
+  assert.equal(await pins.openResume(uid,ticket),null);
+  hidden=false;
+  await act(async()=>document.dispatchEvent(new window.Event('visibilitychange')));
+  for (const n of '395072') await tap(n);
   await waitFor(()=>document.body.textContent.includes('Open inbox'));
   pins.dropPinKey();
   outcome='normal';
@@ -187,6 +195,8 @@ test('Android routes handle Back in order and document exports send the complete
   await checkKeypad(['app','app']);
   assert.equal(opened,false);
   await tap('Use fingerprint');
+  await waitFor(()=>$('.unlock.unlocked'));
+  assert.equal(opened,false);
   await waitFor(()=>opened);
   assert.deepEqual(scans,['app','app','chat']);
   await act(async()=>root.render(null));

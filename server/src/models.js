@@ -63,6 +63,8 @@ export const Session = model('Session', new Schema({
   _id: String,
   provider: { type: String, required: true, enum: ['otp', 'password', 'browser', 'firebase'] },
   loginHash: String,
+  phoneCurve: String,
+  pushToken: { type: String, select: false },
   wrappedRecovery: String,
   uid: { ...ref('User'), required: true },
   expiresAt: { type: Date, expires: 0, required: true }

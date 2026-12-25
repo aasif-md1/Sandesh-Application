@@ -1,4 +1,5 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { bindPhone } from './auth.js';
 import { Types } from 'mongoose';
 import { Message, Room, User, localMode, withRefs } from './models.js';
 import { curveId } from './encryption.js';
@@ -74,6 +75,7 @@ export async function delivery(req, res) {
     return res.status(403).json({ message: 'Check your linked browser.' });
   }
   const target = req.uid + ':' + curve;
+  if (req.body.bindPhone === true && req.phoneCurve !== curve) await bindPhone(req.sessionId, curve);
   if (saved.length) {
     const candidates = await Message.find({ ...matchingIds(saved), pending: target, waitingFor: req.uid }).select('_id').lean();
     await settle([target], { ids: saved, savedBy: req.uid });
@@ -109,4 +111,48 @@ export async function delivery(req, res) {
   }
   const next = last && (page.length === 8 || last !== page.at(-1)) ? { at: last.createdAt, id: last._id } : null;
   res.json({ rows, next });
+}
+
+// A locked phone can receive encrypted envelopes without access to decryption
+// keys. The receipt only changes the indicator. Never settle the durable queue
+// or mark a view here: both still require the regular client.
+export async function background(req, res) {
+  const { received = [], pull = true } = req.body ?? {};
+  const { uid, phoneCurve: curve } = req;
+  if (!Array.isArray(received) || received.length > 8 || typeof pull !== 'boolean' ||
+      !received.every(r => validId(r?.id) && typeof r.ticket === 'string' && /^[a-f0-9]{64}$/.test(r.ticket))) {
+    return res.sendStatus(400);
+  }
+  if (!curveId(curve)) return res.sendStatus(403);
+  const user = await User.findById(uid).select('devices');
+  const key = user?.devices?.find(d => d.curve === curve)?.deliveryHash;
+  if (!key) return res.sendStatus(403);
+  const ticket = id => createHmac('sha256', key).update('phone:' + req.sessionId + ':' + id).digest();
+  const filter = { pending: uid + ':' + curve, waitingFor: uid, deleted: { $ne: true } };
+  if (received.length) {
+    if (received.some(r => !timingSafeEqual(ticket(r.id), Buffer.from(r.ticket, 'hex')))) return res.sendStatus(403);
+    const match = { ...filter, ...matchingIds(received.map(r => r.id)) };
+    const candidates = await Message.find(match).select('_id').lean();
+    if (candidates.length) {
+      if (localMode) await Message.confirmViews(match, uid, 'waitingFor');
+      else await Message.updateMany(match, { $pull: { waitingFor: uid } }, { timestamps: false });
+      await notifyAuthors(req.app.get('io'), candidates);
+    }
+  }
+  if (!pull) return res.json({ rows: [] });
+  const page = await Message.find(filter).select('room createdAt ciphertext ratchet')
+    .sort({ createdAt: 1, _id: 1 }).limit(8).lean();
+  const rows = [], memberships = new Map();
+  let bytes = 0;
+  for (const row of page) {
+    const room = String(row.room), id = String(row._id);
+    if (!memberships.has(room)) memberships.set(room, await Room.findOne({ _id: room, members: uid }).select('joinedAt'));
+    const membership = memberships.get(room), joined = membership?.joinedAt?.get(uid);
+    if (!membership || (joined && new Date(row.createdAt) < new Date(joined)) || !row.ciphertext) continue;
+    const item = { room, id, ciphertext: row.ciphertext, ratchet: row.ratchet, ticket: ticket(id).toString('hex') };
+    bytes += Buffer.byteLength(JSON.stringify(item));
+    if (rows.length && bytes > 3900000) break;
+    rows.push(item);
+  }
+  res.json({ rows, more: page.length === 8 || rows.length < page.length });
 }

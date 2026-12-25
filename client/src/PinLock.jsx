@@ -1,7 +1,7 @@
 import {CredentialForm,CredentialWarning} from './CredentialForm.jsx';
 import {useEffect,useRef,useState} from 'react';
 import {android,usePhoneBack} from './mobile.js';
-import {Delete,Fingerprint,LockKeyhole} from 'lucide-react';
+import {Check,Delete,Fingerprint,LockKeyhole} from 'lucide-react';
 import {Modal,Logo} from './ui.jsx';
 import {hasPin,configurePin,verifyPin,hasFingerprint,setFingerprint,verifyFingerprint,PinError,dropPinKey} from './devicePins.js';
 import {confirmDevicePassword} from './vault.js';
@@ -109,6 +109,11 @@ function Unlock({uid,kind,done,signOut}) {
     try {
       if (pin) await verifyPin(uid,kind,pin);
       else await verifyFingerprint(uid,kind,task.signal);
+      if (!task.signal.aborted && !document.hidden && active.current &&
+          !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        setBusy('success');
+        await new Promise(resolve=>setTimeout(resolve,240));
+      }
       if (task.signal.aborted || document.hidden || !active.current) {
         if (app) dropPinKey();
         return;
@@ -165,15 +170,16 @@ function Unlock({uid,kind,done,signOut}) {
     <button className="cta" onClick={signOut}>Sign out</button>
     <button className="text-btn" onClick={()=>setConfirmExit(false)}>Back to unlock</button>
   </div>;
-  return <div className="unlock" data-scope={kind} aria-busy={!!busy}>
+  const success=busy==='success';
+  return <div className={'unlock'+(success?' unlocked':'')} data-scope={kind} aria-busy={!!busy}>
     {app && <div className="unlock-brand"><Logo size={35} decorative/>Sandesh</div>}
     <div className="unlock-center">
       <button type="button" className={'unlock-mark'+(bio?' biometric':'')} disabled={!bio || !!busy}
         aria-label={bio?'Use fingerprint':label} onClick={()=>unlock()}>
-        {bio ? <Fingerprint size={52} strokeWidth={1.55}/> : <LockKeyhole size={34} strokeWidth={1.6}/>}
+        {success ? <Check size={42}/> : bio ? <Fingerprint size={52} strokeWidth={1.55}/> : <LockKeyhole size={34} strokeWidth={1.6}/>}
       </button>
       {app && <h2>Sandesh is locked</h2>}
-      <p aria-live="polite">{busy==='scan'?'Waiting for fingerprint…':busy?'Checking PIN…':bio?'Tap the fingerprint or enter your '+kind+' PIN':'Enter your '+kind+' PIN'}</p>
+      <p aria-live="polite">{success?'Unlocked':busy==='scan'?'Waiting for fingerprint…':busy?'Checking PIN…':bio?'Tap the fingerprint or enter your '+kind+' PIN':'Enter your '+kind+' PIN'}</p>
       <label className={'unlock-dots'+(error?' invalid':'')}>
         <input ref={input} type="password" aria-label={label} autoComplete="off" inputMode="none"
           maxLength={6} value={digits} readOnly={!!busy} onChange={e=>enter(e.target.value)}

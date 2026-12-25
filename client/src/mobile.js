@@ -144,10 +144,16 @@ let alertsProfile;
 let alertsState = 'off';
 const subscribers = new Set();
 
-export function syncPhoneAlerts(user, prefs) {
+export function phoneBound(user) {
+  if (android && alertsProfile?.user === user) port?.postMessage('alerts:' + JSON.stringify({ type: 'bound', user }));
+}
+export function suspendPhone() {
+  if (android) port?.postMessage('alerts:{"type":"suspend"}');
+}
+export function syncPhoneAlerts(user, prefs, active) {
   if (!android) return;
   alertsProfile = user ? {
-    type: 'profile', user,
+    type: 'profile', user, active,
     muted: Object.keys(prefs).filter(id => prefs[id]?.muted || prefs[id]?.locked)
   } : { type: 'logout' };
   port?.postMessage('alerts:' + JSON.stringify(alertsProfile));

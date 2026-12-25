@@ -1,4 +1,4 @@
-import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, changePhoneAlerts, useAlertState } from './mobile.js';
+import { android, usePhoneDock, usePhoneBack, syncPhoneAlerts, notifyPhone, changePhoneAlerts, useAlertState, phoneBound, suspendPhone } from './mobile.js';
 import Wallpapers from './Wallpapers.jsx';
 import { wallStyle } from './wallpaper.js';
 import { SidePanel, WallpaperLink } from './SidePanel.jsx';
@@ -98,7 +98,7 @@ function ConnectionStatus({ waiting }) {
     if (!waiting) { show(false); return; }
     const update = () => setOffline(navigator.onLine === false);
     update();
-    const timer = setTimeout(() => show(true), 1800);
+    const timer = setTimeout(() => show(true), 3400);
     window.addEventListener('online', update);
     window.addEventListener('offline', update);
     return () => {
@@ -205,8 +205,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [prefs, setPrefs] = useState({});
   const [started, setStarted] = useState(false);
   useEffect(() => {
-    if (started) syncPhoneAlerts(me._id, prefs);
-  }, [started, me._id, prefs]);
+    if (started) syncPhoneAlerts(me._id, prefs, active);
+  }, [started, me._id, prefs, active]);
   const [archived, setArchived] = useState(false);
   const [options, setOptions] = useState(null);
   const [forward, setForward] = useState(null);
@@ -602,7 +602,18 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   useEffect(() => {
     let alive = true, busy = false, waiting = false, retry, reconnect, failures = 0;
     let deletionRefresh;
-    const running = () => alive && socket.connected && socket.auth?.uid === identity.uid;
+    let ready = false, bindRetry;
+    const current = () => alive && socket.auth?.uid === identity.uid;
+    const running = () => current() && ready && navigator.onLine !== false;
+    async function registerPhone() {
+      if (!android || !current()) return;
+      try {
+        await transport.bindPhone();
+        if (current()) phoneBound(me._id);
+      } catch (err) {
+        if (current() && ![401, 403].includes(err.response?.status)) bindRetry = setTimeout(registerPhone, 30000);
+      }
+    }
     const schedule = (delay = 80) => {
       if (!running()) return;
       if (busy) { waiting = true; return; }
@@ -615,7 +626,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       if (!running() || busy) return;
       busy = true;
       waiting = false;
-      let failed = false, changed = false;
+      let failed = false, changed = false, storageIssue = false;
       const incoming = [];
       const reopen = new Set();
       try {
@@ -628,7 +639,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             && !ref.current.prefs[row.room]?.muted && !ref.current.prefs[row.room]?.locked) incoming.push(row._id);
         }, running);
         if (!running()) return;
-        failed = skipped > 0;
+        failed = storageIssue = skipped > 0;
         if (android) notifyPhone(incoming);
         if (reopen.size) await savePrefs(data => {
           for (const id of reopen) updateFlags(data, id, { archived: false });
@@ -647,10 +658,10 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           }
           // A sibling tab may have committed and acknowledged first.
           refreshHistory();
-          if (failed && !failures) notify('Some messages are pending. Check device storage. Sandesh will retry.');
+          if (storageIssue && !failures) notify('Some messages are pending. Check device storage. Sandesh will retry.');
           failures = failed ? Math.min(failures + 1, 6) : 0;
           if (waiting) schedule();
-          else if (failed) schedule(2000 * 2 ** failures);
+          else if (failed) schedule(Math.min(20000, 1000 * 2 ** failures));
         }
       }
     }
@@ -662,28 +673,30 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       }
     };
     document.addEventListener('visibilitychange', visible);
-    let stopMonitor, connectedBefore = false, refreshFailures = 0, presenceVersion = 0;
-    const on = {
-      connect: async () => {
-        if (connectedBefore) {
-          try { await transport.start(); }
-          catch {
-            socket.disconnect();
-            if (alive && ++refreshFailures < 4) {
-              reconnect = setTimeout(() => { if (alive && navigator.onLine !== false) socket.connect(); }, 2500);
-            } else if (alive) setDeviceError('Could not refresh device keys. Check your linked devices and retry.');
-            return;
-          }
+    let stopMonitor, connectedBefore = false, refreshRetry, presenceVersion = 0;
+    async function refreshDevice() {
+      clearTimeout(refreshRetry);
+      if (!current()) return;
+      try { await transport.start(); }
+      catch (err) {
+        if (!current()) return;
+        if (err.isAxiosError && (!err.response || err.response.status >= 500 || err.response.status === 429)) {
+          refreshRetry = setTimeout(refreshDevice, 15000);
+          return;
         }
-        refreshFailures = 0;
-        connectedBefore = true;
+        ready = false;
+        socket.disconnect();
+        setDeviceError('Could not refresh device keys. Check your linked devices and retry.');
+      }
+    }
+    const on = {
+      connect: () => {
         if (!running()) return;
+        clearTimeout(reconnect);
         setConn(true);
-        schedule();
-        await loadRooms();
-        const id = ref.current.active;
-        setMsgs(all => id ? { [id]: all[id] } : {});
-        if (id) fetchMsgs(id);
+        schedule(0);
+        if (connectedBefore) refreshDevice();
+        connectedBefore = true;
       },
       connect_error: () => {
         setConn(false);
@@ -787,8 +800,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
         channel.current?.postMessage('history');
       });
       setStarted(true);
+      ready = true;
+      registerPhone();
+      loadRooms();
       stopMonitor = monitorConnection({
         socket, uid: identity.uid, offline: on.disconnect,
+        probe: async payload => (await api.post('/me/live', payload, { timeout: 7500 })).data,
         snapshot() {
           const { active: roomId, msgs } = ref.current;
           const ids = (msgs[roomId] || []).filter(m => m.sender?._id === me._id && !m.deleted &&
@@ -815,6 +832,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       clearTimeout(retry);
       clearTimeout(reconnect);
       clearTimeout(deletionRefresh);
+      clearTimeout(bindRetry);
+      clearTimeout(refreshRetry);
+      suspendPhone();
       stopMonitor?.();
       controller.current?.dispose();
       document.removeEventListener('visibilitychange', visible);

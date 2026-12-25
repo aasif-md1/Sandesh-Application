@@ -210,6 +210,21 @@ test('offline clears presence, reconnect repairs missed delivery and ignores a s
   assert.deepEqual(events,{});
 });
 
+test('a stalled live socket falls back to the authenticated status probe', async t => {
+  const { window } = new JSDOM('', { pretendToBeVisual:true });
+  Object.assign(globalThis, {window,document:window.document});
+  const socket = { auth:{ uid:'alice' }, connected:true, on(){}, off(){},
+    timeout:()=>({emitWithAck:async()=>{throw new Error('timeout');}}) };
+  const results = [];
+  const dispose = monitorConnection({ socket, uid:'alice', snapshot:()=>({ids:['msg'],presenceVersion:3}),
+    probe:async payload=>({online:[],receipts:payload.ids,pending:true}),
+    apply:(result,version)=>results.push([result,version]) });
+  t.after(()=>{dispose();window.close();});
+  window.dispatchEvent(new window.Event('pageshow'));
+  await delay(200);
+  assert.deepEqual(results,[[{online:[],receipts:['msg'],pending:true},3]]);
+});
+
 test('voice pointer gestures distinguish release, lock, cancel and brief taps', () => {
   assert.equal(voiceGesture(-6,-9), 'hold');
   assert.equal(voiceGesture(-80,-25), 'cancel');

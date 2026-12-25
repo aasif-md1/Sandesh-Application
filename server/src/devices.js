@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { User, Room } from './models.js';
-import { settle, delivery } from './delivery.js';
+import { User, Room, Session, localMode } from './models.js';
+import { settle, delivery, background } from './delivery.js';
 import { validId } from './media.js';
 import { authorizeDevice, curveId, verifyDevice } from './encryption.js';
 
@@ -31,6 +31,18 @@ async function members(req) {
 
 export function attachDevices(api, wrap, limit) {
   api.post('/me/delivery', wrap(delivery));
+  api.post('/me/background', wrap(background));
+  api.post('/me/push', limit(120), wrap(async (req, res) => {
+    const token = req.body?.token;
+    if (!req.phoneCurve) return res.sendStatus(403);
+    if (typeof token !== 'string' || (token && !/^[a-zA-Z0-9_:-]{40,2048}$/.test(token))) return res.sendStatus(400);
+    if (!localMode) {
+      if (token) await Session.updateMany({ pushToken: token, _id: { $ne: req.sessionId } }, { $unset: { pushToken: 1 } });
+      await Session.updateOne({ _id: req.sessionId, phoneCurve: req.phoneCurve },
+        token ? { $set: { pushToken: token } } : { $unset: { pushToken: 1 } });
+    }
+    res.json({ ok: true });
+  }));
   api.post('/me/delivery/register', limit(30), wrap(async (req, res) => {
     const { curve, hash, authorization } = req.body ?? {};
     if (!curveId(curve) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) return stopped(res, 'Invalid delivery key.', 400);

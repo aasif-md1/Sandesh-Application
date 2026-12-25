@@ -18,7 +18,16 @@ export async function readSession(headers) {
   if (!id) return null;
   const row = localMode ? sessions.get(id) : await Session.findById(id).lean();
   if (!['otp', 'password'].includes(row?.provider) || row.expiresAt <= new Date()) return null;
-  return { id, provider: row.provider, uid: String(row.uid), expiresAt: row.expiresAt };
+  return { id, provider: row.provider, uid: String(row.uid), expiresAt: row.expiresAt, phoneCurve: row.phoneCurve };
+}
+
+// Only after device authentication. Logout and session expiration revoke push too.
+export async function bindPhone(id, curve) {
+  if (localMode) {
+    const session = sessions.get(id);
+    if (session) session.phoneCurve = curve;
+  } else await Session.updateOne({ _id: id, phoneCurve: { $ne: curve } },
+    { $set: { phoneCurve: curve }, $unset: { pushToken: 1 } });
 }
 
 // A browser grant survives ordinary logout, but is never a session cookie.
@@ -78,6 +87,8 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ message: 'Please sign in again.' });
     }
     req.uid = session.uid;
+    req.sessionId = session.id;
+    req.phoneCurve = session.phoneCurve;
     req.loginProvider = session.provider;
     req.unlockTag = unlockTag(session);
     // A distinct binding for reloads. Unlike the signing tag, this is never saved in IndexedDB.

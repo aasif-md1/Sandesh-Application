@@ -94,6 +94,12 @@
   .unlock-dots .filled { animation:pin-in .21s var(--ease); }
   .unlock-dots.invalid { animation:pin-retry .29s ease-out; }
   .unlock-mark.biometric path { stroke-dasharray:100; animation:print-in .68s ease-out; }
+  .unlocked .unlock-mark { color:white; background:linear-gradient(145deg,#0a9490,#006961); animation:unlock-release .24s var(--ease) both; }
+  .unlocked .unlock-mark svg path { stroke-dasharray:26; animation:unlock-check .15s ease-out both; }
+  .unlocked :is(.unlock-pad,.unlock-links,.unlock-brand,.unlock-center > :not(.unlock-mark)) { animation:unlock-away .2s var(--ease) both; }
+  @keyframes unlock-check { from { stroke-dashoffset:26; } }
+  @keyframes unlock-release { 0% { transform:scale(.94); } 58% { transform:scale(1.08); } 100% { transform:scale(1.17); opacity:0; } }
+  @keyframes unlock-away { to { transform:translateY(8px); opacity:0; } }
   @keyframes print-in { from { stroke-dashoffset:100; } }
   @keyframes unlock-enter { from { opacity:.3; transform:translateY(8px); } }
   @keyframes pin-in { 0% { transform:scale(.65); } 65% { transform:scale(1.18); } }

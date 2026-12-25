@@ -38,8 +38,8 @@ const server = http.createServer(app);
 const io = new Server(server, {
   ...(hosted && { path: '/api/live', addTrailingSlash: false, transports: ['websocket'] }),
   allowRequest: (req, cb) => cb(null, (!hosted || storageReady) && ((!production && !req.headers.origin) || origins.has(req.headers.origin))),
-  pingInterval: 5000,
-  pingTimeout: 6500,
+  pingInterval: 8000,
+  pingTimeout: 20000,
   maxHttpBufferSize: 4 * 1024 * 1024
 });
 app.set('io', io);
