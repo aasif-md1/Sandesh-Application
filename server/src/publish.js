@@ -2,6 +2,7 @@ import { Room, Message } from './models.js';
 import { validateEnvelope } from './encryption.js';
 import { validId } from './media.js';
 import { wakePhones } from './push.js';
+import { waitUntil } from '@vercel/functions';
 
 // A replay can only confirm the same user's identical signed submission.
 // Keep this separate from the original socket path which rejects duplicates.
@@ -77,5 +78,8 @@ export async function publishMessage(io, uid, payload, has = validId, scheduled 
   io.to('room:' + roomId).emit('message:available', { roomId, messageId });
   const wake = wakePhones(others, pending).catch(e => console.warn('Phone wake unavailable', e.status || 'network'));
   if (scheduled) await wake;
+  // A normal HTTP send returns its ACK immediately. Keep the invocation alive
+  // until the Firebase request finishes, including a cold token exchange.
+  else if (process.env.VERCEL_ENV === 'production') waitUntil(wake);
   return { ok: true, createdAt: m.createdAt };
 }

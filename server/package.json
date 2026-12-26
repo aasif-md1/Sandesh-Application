@@ -5,13 +5,14 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test": "node --experimental-test-module-mocks --test test/chat.test.js test/drive.test.js test/migration.test.js test/clerk.test.js",
+    "test": "node --experimental-test-module-mocks --test test/chat.test.js test/drive.test.js test/migration.test.js test/clerk.test.js test/phonePush.test.js",
     "test:mongo": "node --test test/mongo.test.js",
     "migrate:history": "node src/migrate.js"
   },
   "dependencies": {
     "@clerk/backend": "^3.41.0",
     "@socket.io/mongo-adapter": "^0.4.0",
+    "@vercel/functions": "4.0.8",
     "@vercel/oidc": "^6.0.8",
     "@vercel/queue": "^0.12.1",
     "bcryptjs": "^2.4.3",
