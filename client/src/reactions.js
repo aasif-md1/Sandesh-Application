@@ -1,10 +1,12 @@
-export const choices = [
-  '❤️','👍','😂','😮','😢','🙏','🔥','😍','👏','🥰','🤣','😁',
-  '🤔','🎉','🫶','😎','🥹','💯','👌','👀','🤝','👎','😡','😅',
-  '✨','🤗','🥳','😴','🤯','🫡','💔','💚','💙','💜','🖤','🤍'
-];
+import emojiRegex from 'emoji-regex';
+
+export const choices = ['❤️','👍','😂','😮','😢','🙏'];
 export const undo = 'remove';
-export const isReaction = text => text===undo || choices.includes(text);
+const emoji=emojiRegex();
+// Accept precisely one complete sequence, including flags, ZWJ and skin tones.
+// Keep the searchable metadata out of the encryption and startup bundles.
+export const isReaction = text => text===undo || (typeof text==='string' && text.length<=32 &&
+  text.match(emoji)?.[0]===text);
 
 // One entry per sender. Keep a removal as a tombstone so a delayed
 // delivery cannot put an old reaction back on a message.

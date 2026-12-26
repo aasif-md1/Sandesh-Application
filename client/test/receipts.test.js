@@ -386,3 +386,11 @@ test('double tap likes once, skips controls, cancelled taps and synthetic double
   gesture.onDoubleClick(event);
   assert.equal(likes,2);
 });
+test('every selectable emoji is one reaction, including flags and mixed skin tones',async()=>{
+  const {isReaction}=await import('../src/reactions.js');
+  const {default:data}=await import('emojibase-data/en/compact.json',{with:{type:'json'}});
+  const options=data.filter(x=>x.group!=null && x.group!==2).flatMap(x=>[x,...(x.skins||[])]);
+  assert.ok(options.length>3900);
+  for (const option of options) assert.ok(isReaction(option.unicode),option.label);
+  for (const invalid of ['ok','aa👍','👍👍','❤️ ','','❤️\n',null,1,{},'a'.repeat(500)]) assert.equal(isReaction(invalid),false);
+});

@@ -54,6 +54,7 @@ import { acceptedTypes, preparePhoto } from './photos.js';
 import NewChat, { MessageYourself } from './NewChat.jsx';
 
 import { ReactionBar, FloatingReactions, ReactionChip, ReactionDetails, useReactions } from './ReactionBar.jsx';
+import { EmojiPicker } from './EmojiPicker.jsx';
 import { undo } from './reactions.js';
 import './chatExtras.css';
 import { messageGesture } from './messageGesture.js';
@@ -134,7 +135,7 @@ function ConnectionStatus({ waiting }) {
   </span>;
 }
 
-const EMOJI = ['😀', '😂', '🥹', '😍', '😎', '🤔', '😭', '🥳', '👍', '👏', '🙏', '🔥', '❤️', '💯', '✨', '🎉', '😅', '🤝', '👀', '💬', '😴', '🤯', '😇', '🫶'];
+
 
 const isPersonalChat = (r, me) => r.type === 'dm' && r.members.length === 1 && r.members[0]._id === me._id;
 const view = (r, me) => {
@@ -794,7 +795,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
           if (row.sender._id !== me._id && (document.hidden || ref.current.active !== row.room)
             && !ref.current.prefs[row.room]?.muted && !ref.current.prefs[row.room]?.locked) {
             const room=ref.current.rooms.find(r=>r._id===row.room);
-            incoming.push({id:row._id,room:row.room,name:row.sender.name,
+            incoming.push({id:row._id,room:row.room,name:row.sender.name,sender:row.sender._id,avatar:row.sender.avatar || '',
               group:room && room.type!=='dm' ? room.name : '',
               text:ref.current.settings.previews ? preview(content).slice(0,360) : 'New message',at:Date.parse(row.createdAt)});
           }
@@ -1543,6 +1544,18 @@ function Pane({
   }, [selected]);
   const closeFind = () => { setFinding(false); setQuery(''); setMatch(0); };
   const [emoji, setEmoji] = useState(false);
+  const emojiToggle=useRef();
+  const insertEmoji=value=>{
+    const input=ta.current;
+    if (!input) return;
+    const next=text.slice(0,input.selectionStart)+value+text.slice(input.selectionEnd);
+    if (next.length>2000) return notify('Message is full. Remove some text to add an emoji.');
+    const pos=input.selectionStart+value.length;
+    setText(next);
+    requestAnimationFrame(()=>{
+      if (input.isConnected && input.value===next) input.setSelectionRange(pos,pos);
+    });
+  };
   usePhoneBack(20, gallery ? () => setGallery(false) : recording ? () => setRecording(false) : emoji ? () => setEmoji(false)
     : finding ? closeFind : reply ? () => setReply(null) : null);
 
@@ -1730,10 +1743,22 @@ function Pane({
     clearTimeout(photoTimer.current);
     const same=reactions[message._id]?.[me._id]?.emoji===emoji;
     if (like && same) return;
+    if (!same && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const bubble=box.current?.querySelector('[data-message="'+message._id+'"] .bub');
+      if (bubble) {
+        const mark=document.createElement('span');
+        mark.className='reaction-pop';
+        mark.setAttribute('aria-hidden','true');
+        mark.textContent=emoji;
+        bubble.append(mark);
+        mark.addEventListener('animationend',()=>mark.remove(),{once:true});
+        setTimeout(()=>mark.remove(),800);
+      }
+    }
     sendReaction(message,same ? undo : emoji);
   }
   function picker(message,close) {
-    return <ReactionBar key={message._id} value={reactions[message._id]?.[me._id]?.emoji}
+    return <ReactionBar close={close} key={message._id} value={reactions[message._id]?.[me._id]?.emoji}
       reply={v.self ? null : emoji=>{close();quickReply(message,emoji);}}
       choose={emoji=>{close();react(message,emoji);}}/>;
   }
@@ -2053,27 +2078,12 @@ function Pane({
           </div>
         )}
 
-        {emoji && (
-          <div className="emojis">
-            {EMOJI.map((e) => (
-              <button
-                key={e}
-                onClick={() => {
-                  if (text.length + e.length <= 2000) setText(text + e);
-                  ta.current?.focus();
-                }}
-              >
-                {e}
-              </button>
-            ))}
-          </div>
-        )}
-
+        {emoji && <EmojiPicker toggle={emojiToggle} onClose={()=>setEmoji(false)} choose={insertEmoji}/>}
         <div className={'cbox' + (recording ? ' capturing' : '')}>
           <button
             className="ib"
-            onClick={() => { setGallery(false); setEmoji(!emoji); }}
-            aria-expanded={emoji}
+            onClick={() => { setGallery(false); ta.current?.blur(); setEmoji(!emoji); }}
+            ref={emojiToggle} aria-expanded={emoji}
             aria-label="Emoji"
             title="Add Emoji"
           >

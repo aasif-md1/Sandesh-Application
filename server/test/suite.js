@@ -844,6 +844,13 @@ export function runChatTests(mongo) {
       const pending = (await background(chris)).result.rows;
       const item = pending.find(row => row.id === packet.messageId);
       assert.equal(item.ciphertext, packet.ciphertext);
+      assert.equal(item.contact,undefined);
+      const alerts=await background(chris,{includeSender:true});
+      const contact=alerts.result.rows.find(row=>row.id===packet.messageId).contact;
+      assert.equal(contact.sender,alice._id);
+      assert.equal(contact.name,incoming.sender.name);
+      assert.equal(contact.avatar,incoming.sender.avatar || '');
+      assert.deepEqual(Object.keys(contact).sort(),['at','avatar','group','name','sender']);
       assert.equal((await page(alice)).receipt, 'sent');
       const receipt = { received: [{ id: item.id, ticket: item.ticket }] };
       assert.equal((await background(bob, receipt)).status, 403);
@@ -967,7 +974,7 @@ export function runChatTests(mongo) {
         assert.equal(r.status,200);
         return r.result;
       };
-      for(const text of ['❤️','😂','remove']) {
+      for(const text of ['❤️','👩🏽‍💻','🇮🇳','remove']) {
         await ar.outbox.put(pendingMessage(dm,{text,reaction:true},target));
         await flushOutbox({transport:ar,rooms:()=>[dm],current:()=>true,display:()=>{},accepted:()=>{},post});
         assert.equal((await ar.outbox.list()).length,0);

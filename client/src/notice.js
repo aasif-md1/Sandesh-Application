@@ -48,7 +48,7 @@ async function run(task) {
       if (row.deleted || row.sender?._id===uid || !row.ratchet || flags?.removed?.includes(row._id)) continue;
       const content=await transport.open(row);
       if (content.inaccessible || content.removedHere) continue;
-      items.push({id:row._id,room,name:row.sender.name,group:chat.type==='dm'?'':chat.name,
+      items.push({id:row._id,room,name:row.sender.name,sender:row.sender._id,avatar:row.sender.avatar || '',group:chat.type==='dm'?'':chat.name,
         text:settings().previews===false?'New message':preview(content).slice(0,360),at:Date.parse(row.createdAt)});
     }
     return await allowed() ? {items} : {};

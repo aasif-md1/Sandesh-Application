@@ -3,7 +3,7 @@ import { bindPhone } from './auth.js';
 import { Types } from 'mongoose';
 import { Message, Room, User, localMode, withRefs } from './models.js';
 import { curveId } from './encryption.js';
-import { validId, presentMessage, receiptStage } from './media.js';
+import { validId, presentMessage, receiptStage, safeImage } from './media.js';
 
 // Remove a recipient only on durable receipt or explicit withdrawal from
 // the device/room. Mongo rechecks the predicate under the document lock.
@@ -147,16 +147,25 @@ export async function background(req, res) {
     }
   }
   if (!pull) return res.json({ rows: [] });
-  const page = await Message.find(filter).select('room createdAt ciphertext ratchet')
-    .sort({ createdAt: 1, _id: 1 }).limit(8).lean();
+  // Only a bound phone requesting contact previews needs sender metadata.
+  // Nothing about the contact or message is put in the push payload.
+  const contacts=req.body?.includeSender===true;
+  const query=Message.find(filter).select('room createdAt ciphertext ratchet sender')
+    .sort({ createdAt: 1, _id: 1 }).limit(8);
+  if (contacts) query.populate('sender','name avatar');
+  const page=await query.lean();
   const rows = [], memberships = new Map();
   let bytes = 0;
   for (const row of page) {
     const room = String(row.room), id = String(row._id);
-    if (!memberships.has(room)) memberships.set(room, await Room.findOne({ _id: room, members: uid }).select('joinedAt'));
+    if (!memberships.has(room)) memberships.set(room, await Room.findOne({ _id: room, members: uid }).select('joinedAt type name'));
     const membership = memberships.get(room), joined = membership?.joinedAt?.get(uid);
     if (!membership || (joined && new Date(row.createdAt) < new Date(joined)) || !row.ciphertext) continue;
     const item = { room, id, ciphertext: row.ciphertext, ratchet: row.ratchet, ticket: ticket(id).toString('hex') };
+    if (contacts && row.sender?.name) {
+      item.contact={sender:String(row.sender._id),name:row.sender.name,avatar:safeImage(row.sender.avatar),
+        group:membership.type==='dm'?'':membership.name,at:new Date(row.createdAt).getTime()};
+    }
     bytes += Buffer.byteLength(JSON.stringify(item));
     if (rows.length && bytes > 3900000) break;
     rows.push(item);

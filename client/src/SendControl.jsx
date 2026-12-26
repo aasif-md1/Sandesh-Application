@@ -36,11 +36,11 @@ export function SendControl({onSend, onSchedule, busy, disabled, input}) {
     press.current={x:e.clientX,y:e.clientY,id:e.pointerId,timer:setTimeout(()=>{
       stop(true);
       if (!latest.current.disabled) latest.current.onSchedule?.();
-    },3000)};
+    },2000)};
   }
   return <button type="button" className={'send'+(holding?' send-hold':'')}
-    aria-label="Send" title={onSchedule ? 'Send · Hold 3 seconds to schedule' : 'Send'}
-    aria-description={onSchedule ? 'Hold for three seconds to schedule, or press Shift and Enter on this button.' : undefined}
+    aria-label="Send" title={onSchedule ? 'Send · Hold 2 seconds to schedule' : 'Send'}
+    aria-description={onSchedule ? 'Hold for two seconds to schedule, or press Shift and Enter on this button.' : undefined}
     disabled={disabled} onPointerDown={begin}
     onPointerMove={e=>{const p=press.current;if (p?.id===e.pointerId && Math.hypot(e.clientX-p.x,e.clientY-p.y)>28) stop(true);}}
     onPointerUp={()=>stop()} onPointerCancel={()=>stop(true)} onLostPointerCapture={()=>stop(true)}

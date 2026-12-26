@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Minus } from 'lucide-react';
+import { EmojiPicker, useOutsidePicker } from './EmojiPicker.jsx';
+import { Plus } from 'lucide-react';
 import { Modal } from './ui.jsx';
 import { choices, undo } from './reactions.js';
 
@@ -32,22 +33,25 @@ export function useReactions(transport,room,me,msgs,queue,version,notify) {
   return visible;
 }
 
-export function ReactionBar({value,choose,reply}) {
+export function ReactionBar({value,choose,reply,close}) {
   const [expanded,setExpanded]=useState(false);
-  const [asReply,setAsReply]=useState(false);
-  const button=emoji=><button key={emoji} type="button" aria-pressed={!asReply && emoji===value}
-    aria-label={(asReply?'Reply with ':emoji===value?'Remove ':'React with ')+emoji}
-    onClick={()=>asReply?reply(emoji):choose(emoji)}>{emoji}</button>;
-  return <div className="react-bar" role="group" aria-label={asReply?'Emoji reply':'React to message'}>
-    {expanded && reply && <nav aria-label="Choose how to send an emoji">
-      <button aria-pressed={!asReply} onClick={()=>setAsReply(false)}>React</button>
-      <button aria-pressed={asReply} onClick={()=>setAsReply(true)}>Emoji reply</button>
-    </nav>}
-    <div>{choices.slice(0,6).map(button)}
-      <button type="button" className="more-emojis" aria-label={expanded?'Fewer reactions':'More reactions'}
-        aria-expanded={expanded} onClick={()=>{setAsReply(false);setExpanded(!expanded);}}>{expanded?<Minus size={19}/>:<Plus size={19}/>}</button>
+  const root=useRef();
+  useOutsidePicker(root,target=>{
+    // Outside a floating selection, the parent dialog handles dismissal.
+    if (expanded || !root.current?.closest('.react-float')) return;
+    if (!target?.closest('.row.picking,.pick-head,.pick-footer')) close();
+  });
+  if (expanded) return <EmojiPicker reaction value={value} reply={reply} choose={choose}
+    onClose={target=>{
+      setExpanded(false);
+      if (target && !target.closest('.row.picking,.pick-head,.pick-footer,.modal')) close?.();
+    }}/>;
+  return <div ref={root} className="react-bar" role="group" aria-label="React to message">
+    <div>{choices.map(emoji=><button key={emoji} type="button" aria-pressed={emoji===value}
+      aria-label={(emoji===value?'Remove ':'React with ')+emoji} onClick={()=>choose(emoji)}>{emoji}</button>)}
+      <button type="button" className="more-emojis" aria-label="More reactions"
+        onClick={()=>setExpanded(true)}><Plus size={19}/></button>
     </div>
-    {expanded && <div className="react-grid">{choices.slice(6).map(button)}</div>}
   </div>;
 }
 
@@ -94,7 +98,7 @@ export function ReactionChip({entries,me,open}) {
 
 export function ReactionDetails({entries,me,members,close,choose}) {
   return <Modal title="Reactions" onClose={close}>
-    <ReactionBar value={entries[me]?.emoji} choose={choose}/>
+    <ReactionBar close={close} value={entries[me]?.emoji} choose={choose}/>
     <div className="react-people">
       {Object.entries(entries).map(([id,{emoji}])=>emoji && (id===me ?
         <button key={id} onClick={()=>choose(emoji)}><span>You<small>Tap to remove</small></span><b>{emoji}</b></button>

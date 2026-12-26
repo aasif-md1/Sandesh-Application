@@ -17,13 +17,6 @@
 @keyframes profile-enter { from { opacity:0; } }
 
 .react-float { position:fixed; width:min(316px,calc(100vw - 16px)); z-index:80; }
-.react-float:has(.react-grid) { overflow-y:auto; overscroll-behavior:contain; border-radius:26px; box-shadow:0 4px 20px #071c2533; }
-.react-bar nav { display:flex; gap:4px; margin:4px 5px 6px; }
-.react-bar nav button {
-  font:inherit; font-size:14px; font-weight:600; aspect-ratio:auto; height:36px;
-  border-radius:20px; color:var(--mu);
-}
-.react-bar nav button[aria-pressed=true] { color:var(--ink); box-shadow:none; background:var(--tint); }
 .react-bar {
   background:var(--panel2); border-radius:26px; padding:4px; max-width:340px; width:100%; margin:auto;
   color:var(--tx); user-select:none;
@@ -44,9 +37,17 @@
   .react-bar div button:hover { transform:translateY(-3px) scale(1.14); }
 }
 .react-bar button:active { transform:scale(.86); }
-.react-bar .react-grid {
-  grid-template-columns:repeat(6,minmax(0,1fr)); border-top:1px solid var(--line);
-  padding-top:4px; margin:4px 5px 6px; max-height:32dvh; overflow:auto; overscroll-behavior:contain;
+.reaction-pop {
+  position:absolute; z-index:4; pointer-events:none; user-select:none; font-size:34px;
+  left:6px; bottom:-8px; line-height:1.2; filter:drop-shadow(0 3px 3px #041e2226);
+  transform-origin:center bottom; animation:reaction-land .52s cubic-bezier(.25,.68,.32,1) both;
+}
+.mine .reaction-pop { left:auto; right:6px; }
+@keyframes reaction-land {
+  0% { opacity:0; transform:translateY(3px) scale(.45) rotate(-9deg); }
+  34% { opacity:1; transform:translateY(-23px) scale(1.08) rotate(4deg); }
+  60% { opacity:1; transform:translateY(-16px) scale(1); }
+  100% { opacity:0; transform:translateY(7px) scale(.47); }
 }
 .bub:has(.reaction-chip) { margin-bottom:21px; }
 .reaction-chip {
