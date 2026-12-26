@@ -29,11 +29,16 @@ export async function unpack(key, context, blob) {
   return JSON.parse(decoder.decode(data));
 }
 
-export async function checkProof(key, data, proof) {
+export async function checkProof(key, data, proof, responseDate) {
+  // A sleeping phone may lag the API clock. Only use the same-origin HTTPS
+  // response time within five minutes, never a timestamp from a message.
+  const now = Date.now();
+  const server = typeof responseDate === 'string' ? Date.parse(responseDate) : NaN;
+  const date = new Date(server > now && server - now <= 300000 ? server : now);
   const result = await verify({
     message: await createMessage({ binary: bytes(data) }),
     signature: await readSignature({ binarySignature: from64(proof) }),
-    verificationKeys: key, expectSigned: true
+    verificationKeys: key, expectSigned: true, date
   });
   if (result.signatures.length !== 1 || !await result.signatures[0].verified) throw new Error('Invalid signature.');
 }
@@ -222,13 +227,13 @@ export function createTransport(identity, pin, request, store = browserStore) {
     });
   }
 
-  function open(row) {
+  function open(row, responseDate) {
     return lock(async () => {
       const { device: sender, boxes, proof, v } = row.ratchet;
       if (v !== 2) throw new Error('Unsupported format.');
       const context = [row.sender._id, row.room, row._id, row.replyTo?._id ?? null, sender];
       const key = await trustedKey(identity, row.sender, pin);
-      if (!row.delivered) await checkProof(key, signed(context, boxes, row.ciphertext), proof);
+      if (!row.delivered) await checkProof(key, signed(context, boxes, row.ciphertext), proof, responseDate);
       const cached = await store.get(history(row._id));
       const { historyKey } = await store.get(scope);
       const read = blob => unpack(historyKey, [history(row._id), proof], blob);

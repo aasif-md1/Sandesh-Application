@@ -67,8 +67,11 @@ export async function publishMessage(io, uid, payload, has = validId, scheduled 
     ratchet: payload.ratchet, replyTo: replyTo || undefined });
   const last = { messageId, text: 'Encrypted message', at: m.createdAt, by: uid };
   const members = room.members.map(m => String(m._id));
+  // Sending is not a read event. An inline reply or a scheduled send can
+  // race with incoming messages the user hasn't seen. Only the explicit
+  // room read or notification seen handler should advance the read cursor.
   const result = await Room.updateOne({ _id: roomId, members: { $all: members, $size: members.length } },
-    { $set: { last, ['reads.' + uid]: m.createdAt } });
+    { $set: { last } });
   if (!result.matchedCount) {
     await Message.deleteMany({ _id: m.id, room: roomId });
     return { error: 'Chat unavailable.' };

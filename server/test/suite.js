@@ -997,6 +997,24 @@ export function runChatTests(mongo) {
       assert.equal((await br.open(last)).text,'❤️');
       await ar.receive(); await br.receive();
     });
+    await t.test('a notification reply leaves newer incoming messages unread', async () => {
+      const send = async (user,text) => {
+        const packet = await transports.get(user).seal(dm,{text});
+        assert.equal((await request('/messages',user,packet)).status,200);
+        return packet.messageId;
+      };
+      const unread = async () => (await request('/rooms',alice)).result.find(r=>r._id===dm._id).unread;
+      const seen = async id => assert.equal((await request('/me/seen',alice,{roomId:dm._id,ids:[id]})).status,200);
+      const first = await send(bob,'Original notification');
+      const next = await send(bob,'Arrived during reply');
+      await send(alice,'Inline reply');
+      await seen(first);
+      assert.equal(await unread(),1);
+      await seen(next);
+      assert.equal(await unread(),0);
+      await transports.get(alice).receive();
+      await transports.get(bob).receive();
+    });
     await t.test('encrypted scheduling stays private, allows cancellation and delivers once after ordinary messages', async () => {
       const sender = transports.get(bob);
       const roomId = dm._id;

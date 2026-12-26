@@ -6,6 +6,26 @@ import { JSDOM } from 'jsdom';
 import { act, createElement } from 'react';
 import { fileURLToPath } from 'node:url';
 
+test('notification verification tolerates a slow phone only with a bounded API date and a valid signature', async () => {
+  const { generateKey, createMessage, sign } = await import('openpgp');
+  const { checkProof } = await import('../src/ratchet.js');
+  const { bytes, to64 } = await import('../src/crypto.js');
+  const { privateKey, publicKey } = await generateKey({
+    type: 'curve25519', userIDs: [{ name: 'Local test' }], format: 'object', config: { v6Keys: true }
+  });
+  const data = ['notification test'];
+  const date = new Date(Date.now() + 120000);
+  const proof = to64(await sign({
+    message: await createMessage({ binary: bytes(data) }), date, signingKeys: privateKey,
+    detached: true, format: 'binary', config: { v6Keys: true }
+  }));
+  await assert.rejects(checkProof(publicKey, data, proof));
+  await assert.rejects(checkProof(publicKey, data, proof, 'invalid'));
+  await assert.rejects(checkProof(publicKey, data, proof, new Date(Date.now() + 600000).toUTCString()));
+  await assert.rejects(checkProof(publicKey, ['altered'], proof, date.toUTCString()));
+  await checkProof(publicKey, data, proof, date.toUTCString());
+});
+
 test('Android routes handle Back in order and document exports send the complete file', async t => {
   const { window } = new JSDOM('<div id="root"></div>', { url: 'https://example.invalid/', pretendToBeVisual:true });
   Object.assign(globalThis, { window, document: window.document, MutationObserver: window.MutationObserver,

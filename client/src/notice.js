@@ -41,13 +41,15 @@ async function run(task) {
   }
   await transport.start();
   if (kind==='preview') {
-    const {data:rows}=await api.get('/rooms/'+room+'/messages',{params:{ids:ids.slice(-6).join(',')}});
+    const {data:rows,headers}=await api.get('/rooms/'+room+'/messages',{params:{ids:ids.slice(-6).join(',')}});
     const flags=(await transport.organizer())[room];
     const items=[];
     for (const row of rows.filter(m=>ids.includes(m._id)).slice(-6)) {
       if (row.deleted || row.sender?._id===uid || !row.ratchet || flags?.removed?.includes(row._id)) continue;
-      const content=await transport.open(row);
-      if (content.inaccessible || content.removedHere) continue;
+      // An unavailable or unverified item keeps its generic notification.
+      // It must not suppress verified previews for the rest of the burst.
+      const content=await transport.open(row,headers.date).catch(()=>null);
+      if (!content || content.inaccessible || content.removedHere) continue;
       items.push({id:row._id,room,name:row.sender.name,sender:row.sender._id,avatar:row.sender.avatar || '',group:chat.type==='dm'?'':chat.name,
         text:settings().previews===false?'New message':preview(content).slice(0,360),at:Date.parse(row.createdAt)});
     }
