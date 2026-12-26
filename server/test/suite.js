@@ -950,6 +950,46 @@ export function runChatTests(mongo) {
       assert.equal(status.at(-2).receipt,'read');
       assert.equal(status.at(-1).receipt,'delivered');
     });
+    await t.test('encrypted reactions attach to one message, replace, persist and undo without extra chats or unread indicators', async () => {
+      const room=dm._id, path='/rooms/'+room+'/messages';
+      const page=async user=>(await request(path,user)).result;
+      const first=await page(alice), target=first.at(-1);
+      const metadata=async user=>(await request('/rooms',user)).result.find(r=>r._id===room);
+      const before=await metadata(bob);
+      const ar=transports.get(alice),br=transports.get(bob);
+      const value=async transport=>(await transport.reactions(room,[target._id]))[target._id]?.[alice._id]?.emoji;
+      const post=async packet=>{
+        assert.ok(packet.reaction);
+        assert.equal(packet.text,undefined);
+        assert.equal(packet.replyTo,target._id);
+        assert.equal((await request('/messages',chris,packet)).status!==200,true);
+        const r=await request('/messages',alice,packet);
+        assert.equal(r.status,200);
+        return r.result;
+      };
+      for(const text of ['❤️','😂','remove']) {
+        await ar.outbox.put(pendingMessage(dm,{text,reaction:true},target));
+        await flushOutbox({transport:ar,rooms:()=>[dm],current:()=>true,display:()=>{},accepted:()=>{},post});
+        assert.equal((await ar.outbox.list()).length,0);
+        assert.equal(await value(ar),text==='remove'?null:text);
+        const events=[];
+        await br.receive((row,content)=>{if(row.reaction) events.push(content);});
+        assert.deepEqual(events,[{reaction:true}]);
+        await ar.receive();
+        assert.equal(await value(br),await value(ar));
+        assert.equal(await value(await link(bob,stores.get(bob))),await value(ar));
+        const after=await metadata(bob);
+        assert.equal(after.unread,before.unread);
+        assert.deepEqual(after.last,before.last);
+        assert.deepEqual((await page(bob)).map(m=>m._id),first.map(m=>m._id));
+      }
+      const reply=await ar.seal(dm,{text:'❤️',replyTo:target._id});
+      assert.ok((await request('/messages',alice,reply)).result.ok);
+      const last=(await page(bob)).at(-1);
+      assert.equal(last.replyTo._id,target._id);
+      assert.equal((await br.open(last)).text,'❤️');
+      await ar.receive(); await br.receive();
+    });
     await t.test('encrypted scheduling stays private, allows cancellation and delivers once after ordinary messages', async () => {
       const sender = transports.get(bob);
       const roomId = dm._id;

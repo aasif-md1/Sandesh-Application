@@ -1,11 +1,12 @@
 import { preview } from './inbox.js';
 import init, { Account, Session } from '@dtelecom/vodozemac-wasm';
-import { get, setMany, del } from 'idb-keyval';
+import { get, getMany, setMany, del } from 'idb-keyval';
+import { isReaction, mergeReaction } from './reactions.js';
 import { createMessage, readSignature, verify } from 'openpgp';
 import { bytes, from64, hex, random, signature, to64, trustedKey, validateContent } from './crypto.js';
 
 const browserStore = {
-  get, setMany, del,
+  get, getMany, setMany, del,
   lock: (name, run) => navigator.locks.request(name, run)
 };
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -176,7 +177,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
     return targets;
   }
 
-  function seal(room, { text = '', image = null, voice = null, replyTo = null }, { editId, scheduled = false } = {}) {
+  function seal(room, { text = '', image = null, voice = null, replyTo = null }, { editId, scheduled = false, reaction = false } = {}) {
     return lock(async () => {
       validateContent(text, image, voice);
       const local = await load();
@@ -186,6 +187,10 @@ export function createTransport(identity, pin, request, store = browserStore) {
       const messageId = editId || hex(random(12));
       const context = [uid, roomId, messageId, replyTo, state.curve];
       const content = voice ? { text, image, voice } : { text, image };
+      if (reaction) {
+        if (!replyTo || editId || scheduled || image || voice || !isReaction(text)) throw new Error('Invalid reaction.');
+        content.reaction=true;
+      }
       const raw = random(32);
       const ciphertext = to64(await pack(await importKey(raw), ['sandesh-olm-v2', ...context], content));
       const boxes = [];
@@ -213,7 +218,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
         await store.setMany([[history(editId)+':edit', await pack(local.record.historyKey, [history(editId), proof],
           { ...content, binding: contextOf(roomId,uid,replyTo) })]]);
       } else await save(local, messageId, proof, content, roomId, uid, replyTo);
-      return { roomId, messageId, replyTo, ciphertext, ratchet: { v: 2, device: state.curve, boxes, proof } };
+      return { roomId, messageId, replyTo, ciphertext, ...(reaction && {reaction:true}), ratchet: { v: 2, device: state.curve, boxes, proof } };
     });
   }
 
@@ -323,6 +328,14 @@ export function createTransport(identity, pin, request, store = browserStore) {
           const blob = await store.get(history(row._id));
           const disk = await unpack(historyKey, [history(row._id), row.ratchet.proof], blob);
           if (disk.binding !== contextOf(row.room, row.sender._id, row.replyTo?._id)) { skipped++; continue; }
+          if (row.reaction || disk.reaction) {
+            if (row.reaction && disk.reaction===true && row.replyTo && !row.replyTo.deleted && isReaction(disk.text)) {
+              await recordReaction(row.room,row.replyTo._id,row.sender._id,disk.text,row.createdAt,row._id);
+              onSaved(row,{reaction:true});
+            }
+            saved.push(row._id);
+            continue;
+          }
           saved.push(row._id);
           if (row.editedAt) revisions[row._id] = row.ratchet.proof;
           if (!disk.removedHere) onSaved(row, content);
@@ -475,6 +488,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       flags.stars = flags.stars?.filter(star => !ids.has(star));
       const entries = [[key, await pack(historyKey, key, data)]];
       for (const {_id:id,localProof:proof} of rows) {
+        entries.push([reactionSlot(id),null]);
         entries.push([snippet(id), await pack(historyKey, [snippet(id), room], '')]);
         const saved = await store.get(history(id));
         if (!saved) continue;
@@ -489,7 +503,31 @@ export function createTransport(identity, pin, request, store = browserStore) {
   }
 
   function forget(id) {
-    return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id)), store.del(history(id)+':edit')]));
+    return lock(() => Promise.all([store.del(history(id)), store.del(snippet(id)), store.del(history(id)+':edit'),store.del(reactionSlot(id))]));
+  }
+
+  const reactionSlot = id => scope+':reactions:'+id;
+  function recordReaction(room,id,from,text,at,eventId) {
+    return lock(async()=>{
+      const {historyKey}=await store.get(scope);
+      const prefs=await store.get(scope+':organizer');
+      if (prefs && (await unpack(historyKey,scope+':organizer',prefs))[room]?.removed?.includes(id)) return;
+      const slot=reactionSlot(id);
+      const blob=await store.get(slot);
+      const old=blob ? await unpack(historyKey,[slot,room],blob) : {};
+      const next=mergeReaction(old,from,text,at,eventId);
+      if (next!==old) await store.setMany([[slot,await pack(historyKey,[slot,room],next)]]);
+    });
+  }
+  async function reactions(room,ids) {
+    const slots=ids.map(reactionSlot);
+    const {historyKey}=await store.get(scope);
+    const blobs=store.getMany ? await store.getMany(slots) : await Promise.all(slots.map(k=>store.get(k)));
+    const map={};
+    await Promise.all(blobs.map(async(blob,i)=>{
+      if(blob) map[ids[i]]=await unpack(historyKey,[slots[i],room],blob);
+    }));
+    return map;
   }
 
   async function scheduledText({messageId,roomId,proof}) {
@@ -534,7 +572,7 @@ export function createTransport(identity, pin, request, store = browserStore) {
       });
     }
   };
-  return { start, outbox, scheduledText, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
+  return { start, outbox, reactions, saveOwnReaction:(packet,text,at)=>recordReaction(packet.roomId,packet.replyTo,uid,text,at,packet.messageId), scheduledText, driveState, seal, open, receive, unlink, organizer, previews, forget, removeHere, wallpaper, historyRows, historyPages, importHistory, authorize,
     bindPhone: () => request('/me/delivery', { curve: device, token: deliveryToken, bindPhone: true }),
     get needsHistory() { return needsHistory; }, get device() { return device; } };
 }

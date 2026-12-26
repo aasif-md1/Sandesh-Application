@@ -163,7 +163,7 @@ export function attachSockets(io) {
       if (!validId(messageId) || !has(roomId) || typeof previous !== 'string' || !previous ||
           typeof packet.ciphertext !== 'string' || packet.ciphertext.length > 32000) return { error: 'Invalid edit.' };
       const original = await Message.findById(messageId);
-      if (!original || String(original.sender) !== uid || String(original.room) !== roomId || original.deleted ||
+      if (!original || original.reaction || String(original.sender) !== uid || String(original.room) !== roomId || original.deleted ||
           original.ratchet?.v !== 2 || original.ratchet.proof !== previous ||
           (original.replyTo ? String(original.replyTo) : null) !== (packet.replyTo ?? null)) {
         return { error: 'This message changed. Reopen it to edit the latest version.' };
@@ -187,9 +187,10 @@ export function attachSockets(io) {
     handle('message:delete', async ({ messageId }) => {
       const m = validId(messageId) && await Message.findById(messageId);
       const roomId = String(m?.room);
-      if (!m || String(m.sender) !== uid || !await member(roomId)) return { error: 'Cannot delete this message.' };
+      if (!m || m.reaction || String(m.sender) !== uid || !await member(roomId)) return { error: 'Cannot delete this message.' };
       await Message.findOneAndUpdate({ _id: messageId, sender: uid, room: roomId },
         { $set: { deleted: true, pending: [], waitingFor: null, unseenBy: null, text: '', image: null, ciphertext: null, archive: null, ratchet: null, replyTo: null } });
+      await Message.deleteMany({room:roomId,replyTo:messageId,reaction:true});
       const last = { messageId, text: 'Message deleted', at: m.createdAt, by: uid };
       const result = await Room.updateOne({ _id: roomId, $or: [
         { 'last.messageId': messageId }, { 'last.by': uid, 'last.at': new Date(m.createdAt).toISOString() }

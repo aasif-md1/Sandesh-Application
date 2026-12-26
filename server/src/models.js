@@ -55,6 +55,7 @@ const messageSchema = new Schema({
   unseenBy: { type: [String], default: undefined, select: false },
   delivered: Boolean,
   editedAt: Date,
+  reaction: Boolean,
   replyTo: ref('Message'),
   deleted: Boolean,
 }, { timestamps: true });

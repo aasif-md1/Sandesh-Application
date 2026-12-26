@@ -129,7 +129,7 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit
         <p dir="auto">{preview(rows[0]).slice(0,160)}</p>
       </div>}
       {rows.length===1 && !self && <div className="quick-replies" role="group" aria-label="Quick replies">
-        <small>Reply with an emoji</small>
+        <small>Send a separate emoji reply</small>
         <div>{['👍','❤️','😂','😮','🙏','🔥'].map(emoji=><button key={emoji} aria-label={'Reply '+emoji}
           onClick={()=>{close();quick(rows[0],emoji);}}>{emoji}</button>)}</div>
       </div>}
@@ -154,7 +154,7 @@ export function useMessageSelection({ msgs, stars, me, self, notify, reply, edit
         choose={destination => setDialog({destination})}/>
     : dialog?.destination ? <ConfirmForward rows={rows} room={dialog.destination} view={batch.picker.getView}
         close={dismiss} change={()=>setDialog('forward')} send={()=>run('forward',dialog.destination)}/> : null);
-  return {active,ids,toggle,header,footer,overlay};
+  return {active,ids,toggle,header,footer,overlay,close,single:rows.length===1 && !dialog && !progress ? rows[0] : null};
 }
 
 function ConfirmForward({rows,room,view,close,change,send}) {

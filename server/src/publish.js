@@ -7,26 +7,30 @@ import { wakePhones } from './push.js';
 // Keep this separate from the original socket path which rejects duplicates.
 export async function submitPacket(io,uid,packet) {
   const {roomId,messageId,ratchet} = packet || {};
+  const reaction=packet?.reaction===true;
+  if (reaction && (!validId(packet.replyTo) || typeof packet.ciphertext!=='string' || packet.ciphertext.length>512))
+    return {error:'Invalid reaction.'};
   if (!validId(roomId) || !validId(messageId) || typeof ratchet?.proof !== 'string' || !ratchet.proof)
     return {error:'Invalid encrypted message.'};
   const previous = async () => {
     const row = await Message.findById(messageId);
     if (!row) return null;
-    if (String(row.room)!==roomId || String(row.sender)!==uid || row.deleted ||
+    if (String(row.room)!==roomId || String(row.sender)!==uid || row.deleted || !!row.reaction!==reaction ||
         row.ratchet?.proof!==ratchet.proof || !await Room.exists({_id:roomId,members:uid}))
       return {error:'This message has been changed or removed.'};
     return {ok:true,createdAt:row.createdAt,duplicate:true};
   };
   const accepted = await previous();
   if (accepted) return accepted;
-  try { return await publishMessage(io,uid,packet); }
+  if (reaction) { packet={...packet}; delete packet.reaction; }
+  try { return await publishMessage(io,uid,packet,validId,false,reaction); }
   catch (error) {
     if (error.code!==11000) throw error;
     return await previous() || {error:'Could not confirm this message.'};
   }
 }
 
-export async function publishMessage(io, uid, payload, has = validId, scheduled = false) {
+export async function publishMessage(io, uid, payload, has = validId, scheduled = false, reaction = false) {
   const { roomId, messageId, ciphertext, replyTo } = payload;
   if (!has(roomId) || !validId(messageId) || typeof ciphertext !== 'string') {
     return { error: 'An encrypted message is required.' };
@@ -38,7 +42,8 @@ export async function publishMessage(io, uid, payload, has = validId, scheduled 
   if (replyTo != null) {
     const reply = await Message.findById(replyTo);
     const joined = room.joinedAt?.get(uid);
-    if (!reply || reply.deleted || String(reply.room) !== roomId ||
+    if (!reply || reply.deleted || reply.reaction || String(reply.room) !== roomId ||
+        (reaction && room.members.some(m => new Date(room.joinedAt?.get(String(m._id)) || 0) > new Date(reply.createdAt))) ||
         (joined && new Date(reply.createdAt) < new Date(joined))) {
       return { error: 'Original message unavailable.' };
     }
@@ -47,6 +52,14 @@ export async function publishMessage(io, uid, payload, has = validId, scheduled 
   // Freeze the addressed devices. A later link gets history only through
   // an approved device-to-device transfer.
   const pending = room.members.flatMap(m => m.devices.map(d => m._id + ':' + d.curve));
+  // Reuse the authenticated delivery queue. Reactions do not bump the chat,
+  // increment unread counts, send notifications, or mark the original read.
+  if (reaction) {
+    const event=await Message.create({_id:messageId,room:roomId,sender:uid,replyTo,
+      reaction:true,ratchet:payload.ratchet,ciphertext,pending});
+    io.to('room:'+roomId).emit('message:available',{roomId,messageId});
+    return {ok:true,createdAt:event.createdAt};
+  }
   const others = room.members.map(m => String(m._id)).filter(id => id !== uid);
   const m = await Message.create({ pending, _id: messageId, room: roomId, sender: uid, ciphertext,
     ...(others.length && { waitingFor: others, unseenBy: [...others] }),

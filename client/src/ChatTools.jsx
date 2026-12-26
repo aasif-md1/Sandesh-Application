@@ -46,7 +46,7 @@ export function DeleteChoices({ mine, self, close, removeHere, erase }) {
     </div>;
 }
 
-export function MessageOptions({ pin, pinned, edit, select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
+export function MessageOptions({ reactionBar, pin, pinned, edit, select, message, self, group, mine, starred, onStar, close, reply, forward, erase, removeHere, notify }) {
   const [deleting,setDeleting] = useState(false);
   const stage = self ? 'saved' : message.receipt || 'sent';
   return <Modal title={deleting ? 'Delete message?' : 'Message'} onClose={close}>
@@ -58,6 +58,7 @@ export function MessageOptions({ pin, pinned, edit, select, message, self, group
         <Receipt stage={stage} group={group}/>{receiptLabel(stage, group)}
       </div>}
     </div>
+    {!deleting && reactionBar}
     {deleting ? <DeleteChoices {...{mine,self,close,removeHere,erase}}/> : <div className="action-list">
       <button onClick={reply}><CornerUpLeft />Reply</button>
       {edit && <button onClick={edit}><PencilLine />Edit message</button>}

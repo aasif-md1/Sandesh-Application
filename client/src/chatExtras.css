@@ -1,0 +1,69 @@
+.profile-viewer {
+  position:fixed; inset:0; z-index:1300; background:#070809; color:white;
+  display:grid; grid-template-rows:auto minmax(0,1fr) auto;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  user-select:none; -webkit-touch-callout:none; animation:profile-enter .19s ease-out;
+}
+.profile-viewer header { display:flex; align-items:center; gap:12px; padding:8px 14px; }
+.profile-viewer strong { font-size:17px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.profile-viewer header button { display:grid; place-items:center; width:44px; height:44px; color:white; border-radius:50%; }
+.profile-viewer header button:active { background:#ffffff24; }
+.profile-stage { display:flex; align-items:center; justify-content:center; min-height:0; overflow:hidden; touch-action:none; }
+.profile-stage img {
+  width:100%; height:100%; object-fit:contain;
+  pointer-events:none;
+}
+.profile-viewer footer { text-align:center; padding:16px 12px 26px; font-size:16px; color:#f2f5f6; font-weight:550; }
+@keyframes profile-enter { from { opacity:0; } }
+
+.react-float { position:fixed; width:min(316px,calc(100vw - 16px)); z-index:80; }
+.react-float:has(.react-grid) { overflow-y:auto; overscroll-behavior:contain; border-radius:26px; box-shadow:0 4px 20px #071c2533; }
+.react-bar nav { display:flex; gap:4px; margin:4px 5px 6px; }
+.react-bar nav button {
+  font:inherit; font-size:14px; font-weight:600; aspect-ratio:auto; height:36px;
+  border-radius:20px; color:var(--mu);
+}
+.react-bar nav button[aria-pressed=true] { color:var(--ink); box-shadow:none; background:var(--tint); }
+.react-bar {
+  background:var(--panel2); border-radius:26px; padding:4px; max-width:340px; width:100%; margin:auto;
+  color:var(--tx); user-select:none;
+}
+.react-float .react-bar {
+  background:var(--panel); box-shadow:0 4px 20px #071c2533,0 1px 3px #071c251c;
+  animation:react-in .22s var(--ease);
+}
+.react-bar > div { display:grid; align-items:center; grid-template-columns:repeat(7,minmax(0,1fr)); }
+.react-bar button {
+  display:grid; place-items:center; border-radius:50%; width:100%; aspect-ratio:1; padding:0;
+  line-height:1; font-size:clamp(20px,6.5vw,26px); touch-action:manipulation;
+  transition:transform .2s var(--ease),background .16s;
+}
+.react-bar .more-emojis { background:var(--line); color:var(--mu); transform:scale(.85); }
+.react-bar button[aria-pressed=true] { background:var(--tint); box-shadow:inset 0 0 0 1.5px var(--ink); }
+@media (hover:hover) {
+  .react-bar div button:hover { transform:translateY(-3px) scale(1.14); }
+}
+.react-bar button:active { transform:scale(.86); }
+.react-bar .react-grid {
+  grid-template-columns:repeat(6,minmax(0,1fr)); border-top:1px solid var(--line);
+  padding-top:4px; margin:4px 5px 6px; max-height:32dvh; overflow:auto; overscroll-behavior:contain;
+}
+.bub:has(.reaction-chip) { margin-bottom:21px; }
+.reaction-chip {
+  position:absolute; bottom:-19px; left:5px; display:flex; align-items:center; gap:1px; padding:2px 6px;
+  background:var(--panel); color:var(--tx); box-shadow:0 1px 4px #0018182e; border-radius:20px;
+  height:26px; line-height:1; font-size:16px; white-space:nowrap; touch-action:manipulation;
+}
+.reaction-chip:after { content:''; position:absolute; inset:-5px; }
+.mine .reaction-chip { left:auto; right:5px; }
+.reaction-chip[data-own=true] { box-shadow:0 1px 4px #00181824,inset 0 0 0 1px color-mix(in srgb,var(--ink) 45%,transparent); }
+.reaction-chip b { font-size:12px; margin:0 2px; }
+.reaction-chip span { animation:react-in .24s var(--ease); }
+.react-people > * { display:flex; justify-content:space-between; align-items:center; width:100%; padding:12px 6px; text-align:start; }
+.react-people small { display:block; font-size:13px; color:var(--mu); }
+.react-people b { font-size:23px; }
+@keyframes react-in { from { transform:translateY(5px) scale(.85); opacity:0; } }
+@media (prefers-reduced-motion:reduce) {
+  .react-float .react-bar,.reaction-chip span,.profile-viewer { animation:none; }
+  .react-bar button { transition:none; }
+}

@@ -104,7 +104,7 @@ api.post('/me/seen',limit(90,{windowMs:60000}),wrap(async(req,res)=>{
   const room = await Room.findOne({_id:roomId,members:req.uid}).select('joinedAt reads');
   if (!room) return res.sendStatus(403);
   const joined = room.joinedAt?.get(req.uid);
-  const rows = await Message.find({room:roomId,$or:ids.map(_id=>({_id})),deleted:{$ne:true}}).select('_id sender createdAt').lean();
+  const rows = await Message.find({room:roomId,$or:ids.map(_id=>({_id})),deleted:{$ne:true},reaction:{$ne:true}}).select('_id sender createdAt').lean();
   const incoming = rows.filter(m=>String(m.sender?._id || m.sender)!==req.uid && (!joined || new Date(m.createdAt)>=new Date(joined)));
   if (!incoming.length) return bad(res,'Messages no longer available.',404);
   const io = req.app.get('io');
@@ -180,7 +180,7 @@ api.post('/me/regenerate-code', limit(10), wrap(async (req, res) => {
 
 function unreadRange(room, uid) {
   const since = Math.max(new Date(room.joinedAt?.get(uid) || 0), new Date(room.reads?.get(uid) || 0));
-  return { room: room._id, createdAt: { $gt: new Date(since) } };
+  return { room: room._id, reaction: { $ne:true }, createdAt: { $gt: new Date(since) } };
 }
 
 const shape = async (room, uid, counts) => {
@@ -353,7 +353,7 @@ api.get('/rooms/:id/messages', wrap(async (req, res) => {
   if (!membership) {
     return bad(res, 'You are not a member of this room.', 403);
   }
-  const filter = { room };
+  const filter = { room, reaction: { $ne:true } };
   const joined = membership.joinedAt?.get(req.uid);
   if (joined) filter.$and = [{ createdAt: { $gte: new Date(joined) } }];
   const { before, beforeId } = req.query;

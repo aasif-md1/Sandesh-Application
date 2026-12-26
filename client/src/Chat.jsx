@@ -45,7 +45,7 @@ import {
 import { format, isToday, isYesterday, isSameDay, formatDistanceToNowStrict } from 'date-fns';
 import { api, attachLive, errMsg } from './api.js';
 import { io } from 'socket.io-client';
-import { Avatar, Logo, beep, hashColor, ImageLightbox, copyText } from './ui.jsx';
+import { Avatar, Logo, beep, hashColor, ProfileViewer, ImageLightbox, copyText } from './ui.jsx';
 import { VoicePlayer, VoiceButton } from './Voice.jsx';
 import { ChatOptions, MessageOptions, ForwardPicker, Library, RichText } from './ChatTools.jsx';
 import { firstUnread, preview, selectChats, updateFlags, toggleStar } from './inbox.js';
@@ -53,6 +53,9 @@ import { Postcard } from './Landscape.jsx';
 import { acceptedTypes, preparePhoto } from './photos.js';
 import NewChat, { MessageYourself } from './NewChat.jsx';
 
+import { ReactionBar, FloatingReactions, ReactionChip, ReactionDetails, useReactions } from './ReactionBar.jsx';
+import { undo } from './reactions.js';
+import './chatExtras.css';
 import { messageGesture } from './messageGesture.js';
 import { newerReceipt, receiptLabel, useViewReceipts } from './receipts.js';
 import { monitorConnection } from './live.js';
@@ -247,6 +250,12 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
   const [gate,setGate] = useState(null);
   const [privateList,setPrivateList] = useState(false);
   const [outbox,setOutbox] = useState([]);
+  const [reactionVersion,setReactionVersion]=useState(0);
+  const reactionQueue=useMemo(()=>outbox.filter(m=>m.room===active && m.reaction),[outbox,active]);
+  const reactionsChanged=()=>{
+    setReactionVersion(n=>n+1);
+    channel.current?.postMessage('reactions');
+  };
   const wakeQueue = useRef(()=>{});
   const queues = useRef(new Map());
   const alive = useRef(true);
@@ -383,6 +392,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     if ('BroadcastChannel' in window) {
       channel.current = new BroadcastChannel('sandesh-inbox-' + me._id);
       channel.current.onmessage = event => {
+        if (event.data === 'reactions') { setReactionVersion(n=>n+1); return; }
         if (event.data === 'outbox') { wakeQueue.current(); return; }
         if (event.data === 'history') return refreshHistory();
         if (event.data?.wall) {
@@ -606,7 +616,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       channel.current?.postMessage('outbox');
       return true;
     } catch {
-      notify('Could not save your message. Check device storage. Your draft is still here.');
+      notify(draft.reaction ? 'Could not save your reaction. Check device storage.' : 'Could not save your message. Check device storage. Your draft is still here.');
       return false;
     }
   };
@@ -646,10 +656,22 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
     if (!started || !transport.outbox) return;
     let stopped=false, running=false, again=false, timer, delay=1500;
     const current=()=>!stopped && alive.current && socket.auth?.uid===me._id;
-    const display=item=>setOutbox(all=>all.map(m=>m.key===item.key?item:m));
+    const display=item=>{
+      if (item.reaction && item.failed) {
+        setOutbox(all=>all.filter(m=>m.key!==item.key));
+        channel.current?.postMessage('outbox');
+        notify('Could not add this reaction. '+item.reason);
+      } else setOutbox(all=>all.map(m=>m.key===item.key?item:m));
+    };
     const accepted=(row,ack)=>{
       const id=row.room, mid=row.id;
       setReachable(true);
+      if (row.reaction) {
+        setOutbox(all=>all.filter(m=>m.key!==row.key));
+        reactionsChanged();
+        channel.current?.postMessage('outbox');
+        return;
+      }
       if (ref.current.active===id && !tombstones.current.has(mid) && !ref.current.prefs[id]?.removed?.includes(mid)) {
         const message={_id:mid,room:id,sender:me,text:row.text,image:row.image,voice:row.voice,
           localProof:row.packet.ratchet.proof,createdAt:ack.createdAt,replyTo:row.quote,
@@ -764,6 +786,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       try {
         const skipped = await transport.receive((row,content) => {
           if (tombstones.current.has(row._id)) return;
+          if (row.reaction) { reactionsChanged(); return; }
           changed = true;
           if (row.editedAt) { showEdit(row,content); return; }
           if (android && !ref.current.settings.keepArchived && row.sender._id !== me._id
@@ -1231,7 +1254,7 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             </button>}
           {privateList && <p className="locked-note"><Lock size={13}/>Locks when you leave this section</p>}
           {list.map(r=><ChatLine key={r._id} r={r} me={me} flags={prefs[r._id]}
-            queued={outbox.some(m=>m.room===r._id && m.failed) ? 'Could not send · tap to review' : outbox.some(m=>m.room===r._id) ? 'Waiting to send…' : ''}
+            queued={outbox.some(m=>!m.reaction && m.room===r._id && m.failed) ? 'Could not send · tap to review' : outbox.some(m=>!m.reaction && m.room===r._id) ? 'Waiting to send…' : ''}
             selected={active===r._id} draft={active===r._id ? null : drafts[r._id]}
             previews={settings.previews} typing={typing[r._id]} online={online}
             open={openFromList} search={search} setOptions={setOptions}/>)}
@@ -1268,7 +1291,9 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
             msgs={visible}
             transport={transport}
             submitTiming={payload=>submitTiming(room,drafts[active],payload)}
-            outbox={outbox.filter(m => m.room === active)}
+            outbox={outbox.filter(m => m.room === active && !m.reaction)}
+            reactionQueue={reactionQueue} reactionVersion={reactionVersion}
+            sendReaction={(message,text)=>enqueue(room,{reaction:true,text},message)}
             managePending={managePending}
             onAway={away => {
               if (away) awayRoom.current = active;
@@ -1396,7 +1421,8 @@ export default function Chat({ identity, me, setMe, settings, setSettings, onLog
       </SidePanel>}
       {sync && !modal && !options && !lightbox && !forward &&
         <Suspense fallback={<PanelLoading/>}><HistoryDialog sync={sync} controller={controller.current} /></Suspense>}
-      {lightbox && <ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />}
+      {lightbox && (typeof lightbox==='string' ? <ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />
+        : <ProfileViewer photo={lightbox} onClose={() => setLightbox(null)} />)}
       {toast && (
         <div className="toast" role="status" key={toast}>
           <Info size={16}/><span>{toast}</span>
@@ -1438,7 +1464,7 @@ function Pane({
   notify,
   onZoomImage,
   onForward,
-  stars, pinned, pinMessage, quickReply,
+  stars, pinned, pinMessage, quickReply, reactionQueue, reactionVersion, sendReaction,
   onStar,
 }) {
   const v = view(room, me);
@@ -1695,6 +1721,22 @@ function Pane({
       closeFind();
     }
   });
+  const reactions=useReactions(transport,room._id,me._id,msgs,reactionQueue,reactionVersion,notify);
+  const [detailId,setDetailId]=useState(null);
+  const detail=byId.get(detailId);
+  const photoTimer=useRef();
+  useEffect(()=>()=>clearTimeout(photoTimer.current),[]);
+  function react(message,emoji,like=false) {
+    clearTimeout(photoTimer.current);
+    const same=reactions[message._id]?.[me._id]?.emoji===emoji;
+    if (like && same) return;
+    sendReaction(message,same ? undo : emoji);
+  }
+  function picker(message,close) {
+    return <ReactionBar key={message._id} value={reactions[message._id]?.[me._id]?.emoji}
+      reply={v.self ? null : emoji=>{close();quickReply(message,emoji);}}
+      choose={emoji=>{close();react(message,emoji);}}/>;
+  }
   // Keep heavy rich text, date formatting and media out of the typing path.
   const bubbles = useMemo(() => msgs?.map((m, i) => {
     const d = new Date(m.createdAt);
@@ -1751,7 +1793,7 @@ function Pane({
           )}
           <div className="bub" inert={selecting ? '' : undefined} data-actions={available || undefined}
             data-confirm-view={available && !mine && m.canConfirmView ? m._id : undefined}
-            {...(available && !selecting ? messageGesture(options, settings.swipeReply && !recording ? () => chooseReply(m) : null, recording ? options : toggle) : {})}>
+            {...(available && !selecting ? messageGesture(options, settings.swipeReply && !recording ? () => chooseReply(m) : null, recording ? options : toggle, recording ? null : ()=>react(m,'❤️',true)) : {})}>
             {available && settings.swipeReply && <span className="swipe-cue" aria-hidden="true"><CornerUpLeft size={18}/></span>}
             {isGroup && !mine && first && (
               <b className="who">
@@ -1774,7 +1816,11 @@ function Pane({
             {!m.deleted && m.image && (
               <button
                 className="msg-img-container"
-                onClick={() => onZoomImage(m.image)}
+                onClick={event=>{
+                  clearTimeout(photoTimer.current);
+                  if (!event.detail || recording) onZoomImage(m.image);
+                  else if (event.detail===1) photoTimer.current=setTimeout(()=>onZoomImage(m.image),320);
+                }}
                 title="Click to zoom photo"
               >
                 <img src={m.image} alt="Sent photo" className="chat-msg-img" onLoad={() => {
@@ -1799,17 +1845,18 @@ function Pane({
                 {format(d, 'h:mm a')}
               </button> : format(d, 'h:mm a')}
             </time>
+            {available && reactions[m._id] && <ReactionChip entries={reactions[m._id]} me={me._id} open={()=>setDetailId(m._id)}/>}
           </div>
           {!android && !selecting && available && <button className="msg-more" aria-label="Message options"
             onClick={() => setActionId(m._id)}><Ellipsis size={17} /></button>}
         </div>
       </div>
     );
-  }), [msgs,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording,pick.ids,pick.active,gap,paging]);
+  }), [msgs,reactions,selected,boundary,stars,me._id,v.self,isGroup,settings.swipeReply,recording,pick.ids,pick.active,gap,paging]);
 
   const action = byId.get(actionId);
   useViewReceipts({ box, roomId: room._id, uid: me._id, msgs, socket,
-    off: !!(v.self || me.hideActivity || covered || timing || pick.active || reconnecting || library || action || photos || camera || gallery) });
+    off: !!(v.self || me.hideActivity || covered || timing || detail || pick.active || reconnecting || library || action || photos || camera || gallery) });
   const erase = () => {
     setActionId(null);
     if (!socket.connected) return notify('Reconnect before deleting.');
@@ -1830,9 +1877,12 @@ function Pane({
       </Suspense>
 
       {pick.overlay}
+      {pick.single && <FloatingReactions box={box} id={pick.single._id}>{picker(pick.single,pick.close)}</FloatingReactions>}
+      {detail && !detail.deleted && <ReactionDetails entries={reactions[detailId]||{}} members={room.members} me={me._id}
+        close={()=>setDetailId(null)} choose={emoji=>{setDetailId(null);react(detail,emoji);}}/>}
       {timing && <TimingDialog timing={timing} items={schedule.items} close={()=>setTiming(null)}
         submit={async payload=>{try { await submitTiming(payload); } finally { if (!payload.original) schedule.load(); }}}/>}
-      {action && !action.deleted && <MessageOptions select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
+      {action && !action.deleted && <MessageOptions reactionBar={picker(action,()=>setActionId(null))} select={recording ? null : () => pick.toggle(actionId)} message={action} self={v.self} group={isGroup} mine={action.sender._id === me._id}
         edit={canEdit(action,me._id) && !recording ? ()=>{setActionId(null);setTiming({mode:'edit',message:action});} : null}
         pinned={pinned===actionId} pin={()=>{pinMessage(action);setActionId(null);}}
         starred={stars.includes(actionId)} close={() => setActionId(null)} erase={erase} notify={notify}
@@ -2098,7 +2148,7 @@ function RoomInfo({ onPhoto, locked, toggleLock, onWallpaper, wallpaper, inherit
     <SidePanel right title={v.self ? 'Message yourself' : room.type === 'dm' ? 'Contact info' : 'Room info'} close={onClose}>
       <div className="infohead">
         {room.type==='dm' && !v.self && v.avatar ?
-          <button className="expand-avatar" aria-label="View profile photo" onClick={()=>onPhoto(v.avatar)}>
+          <button className="expand-avatar" aria-label="View profile photo" onClick={()=>onPhoto({src:v.avatar,name:v.title,username:v.peer.username})}>
             <Avatar name={v.title} color={v.color} avatar={v.avatar} size={84}/>
           </button> : <Avatar name={v.self ? me.name : v.title} color={v.color} avatar={v.avatar} size={84} />}
         <h3 dir="auto">{v.title}</h3>

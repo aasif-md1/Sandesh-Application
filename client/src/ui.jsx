@@ -2,7 +2,7 @@ import { android, saveFileToDevice, usePhoneBack } from './mobile.js';
 import { isPhoto } from './photos.js';
 import { createPortal } from 'react-dom';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import { X, Download } from 'lucide-react';
+import { X, Download, ArrowLeft } from 'lucide-react';
 
 export const GRAD = [
   ['#d2eee5', '#145d51'], ['#dfe5fc', '#364587'], ['#d4ebf9', '#24577c'],
@@ -110,6 +110,27 @@ export function Modal({ title, onClose, children, wide }) {
       </div>
     </div>, document.body
   );
+}
+
+export function ProfileViewer({photo,onClose}) {
+  const dialog=useDialog(onClose);
+  const start=useRef(null);
+  function swipeDown(event) {
+    const point=start.current, end=event.changedTouches[0];
+    start.current=null;
+    if (!point || !end) return;
+    const dy=end.clientY-point.clientY;
+    if (dy>90 && Math.abs(end.clientX-point.clientX)<dy/2) onClose();
+  }
+  return createPortal(<div className="profile-viewer" ref={dialog} role="dialog" aria-modal="true"
+    aria-label="Profile photo" onContextMenu={e=>e.preventDefault()}>
+    <header><button aria-label="Back" onClick={onClose}><ArrowLeft/></button><strong dir="auto">{photo.name}</strong></header>
+    <div className="profile-stage" onTouchStart={e=>{start.current=e.touches.length===1 ? e.touches[0] : null;}}
+      onTouchEnd={swipeDown} onTouchCancel={()=>{start.current=null;}}>
+      <img draggable={false} src={photo.src} alt={photo.name}/>
+    </div>
+    <footer dir="ltr">@{photo.username}</footer>
+  </div>,document.body);
 }
 
 export function ImageLightbox({ src, alt, onClose }) {

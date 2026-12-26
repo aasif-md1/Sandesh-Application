@@ -364,3 +364,25 @@ test('locked chats only appear in the private section, including archived conver
   prefs.two.locked=false;
   assert.deepEqual(list('all','',true),['two']);
 });
+test('double tap likes once, skips controls, cancelled taps and synthetic double clicks',t=>{
+  const {window}=new JSDOM('<div data-actions><span>text</span><button class="reaction-chip"></button></div>');
+  globalThis.window=window;
+  t.after(()=>{window.close(); delete globalThis.window;});
+  const currentTarget=window.document.querySelector('div');
+  const event={currentTarget,target:currentTarget.firstChild,touches:[{clientX:60,clientY:30}]};
+  let likes=0;
+  const gesture=messageGesture(()=>{},null,undefined,()=>likes++);
+  function tap(e) { gesture.onTouchStart(e); gesture.onTouchEnd(e); }
+  tap(event);
+  gesture.onTouchCancel(event);
+  tap(event);
+  assert.equal(likes,0);
+  tap(event);
+  gesture.onDoubleClick(event);
+  assert.equal(likes,1);
+  delete currentTarget.handledTouch;
+  gesture.onDoubleClick({...event,target:currentTarget.lastChild});
+  assert.equal(likes,1);
+  gesture.onDoubleClick(event);
+  assert.equal(likes,2);
+});

@@ -1,6 +1,7 @@
 // One gesture owns the bubble until touchend. Long-press must not trigger the
 // synthetic click of a photo or quote when the user releases their finger.
-export function messageGesture(options, reply, select = options) {
+export function messageGesture(options, reply, select = options, like = null) {
+  const control='a,input,audio,.voice-player,.quote,.reaction-chip,.bubble-meta';
   function reset(node) {
     clearTimeout(node.pressTimer);
     delete node.swipeStart;
@@ -13,15 +14,16 @@ export function messageGesture(options, reply, select = options) {
       const node = e.currentTarget;
       reset(node);
       node.suppressClick = false;
-      if (e.touches.length !== 1 || e.target.closest('a,input,audio,.voice-player button') ||
+      if (e.touches.length !== 1 || e.target.closest(control) ||
           window.getSelection()?.toString()) return;
       const { clientX: x, clientY: y } = e.touches[0];
-      node.swipeStart = { x, y };
+      node.swipeStart = { x, y, time:Date.now() };
       node.pressTimer = setTimeout(() => {
         reset(node);
         if (!node.isConnected || !node.hasAttribute('data-actions') || document.hidden ||
             document.querySelector('[role="dialog"]')) return;
         node.suppressClick = true;
+        node.lastTap=null;
         select();
       }, 460);
     },
@@ -32,7 +34,11 @@ export function messageGesture(options, reply, select = options) {
       if (e.touches.length !== 1) return reset(node);
       const dx = e.touches[0].clientX - start.x;
       const dy = Math.abs(e.touches[0].clientY - start.y);
-      if (Math.hypot(dx, dy) > 8) clearTimeout(node.pressTimer);
+      if (Math.hypot(dx, dy) > 8) {
+        clearTimeout(node.pressTimer);
+        start.moved=true;
+        node.lastTap=null;
+      }
       if (!start.horizontal) {
         if (dy > 9 && dy > Math.abs(dx) || dx < -8) return reset(node);
         if (!reply || start.x <= 24 || dx < 9 || dx <= dy * 1.35) return;
@@ -49,14 +55,30 @@ export function messageGesture(options, reply, select = options) {
     onTouchEnd(e) {
       const node = e.currentTarget;
       const ready = node.classList.contains('reply-ready');
-      if (node.swipeStart?.horizontal) node.suppressClick = true;
+      const start=node.swipeStart;
+      if (start?.horizontal) node.suppressClick = true;
+      if (like && start && !start.moved && Date.now()-start.time<300) {
+        const previous=node.lastTap;
+        node.lastTap=start;
+        if (previous && start.time-previous.time<300 && Math.hypot(start.x-previous.x,start.y-previous.y)<28) {
+          node.lastTap=null;
+          node.handledTouch=Date.now();
+          node.suppressClick=true;
+          like();
+        }
+      }
       reset(node);
       if (ready && reply && !window.getSelection()?.toString()) {
         node.suppressClick = true;
         reply();
       }
     },
-    onTouchCancel(e) { reset(e.currentTarget); },
+    onTouchCancel(e) { e.currentTarget.lastTap=null; reset(e.currentTarget); },
+    onDoubleClick(e) {
+      if (!like || e.target.closest(control) || Date.now()-e.currentTarget.handledTouch<500) return;
+      window.getSelection()?.removeAllRanges();
+      like();
+    },
     onClickCapture(e) {
       if (e.currentTarget.suppressClick) {
         e.preventDefault();
@@ -65,7 +87,7 @@ export function messageGesture(options, reply, select = options) {
       }
     },
     onContextMenu(e) {
-      if (e.target.closest('a,input,audio') || window.getSelection()?.toString()) return;
+      if (e.target.closest(control) || window.getSelection()?.toString()) return;
       e.preventDefault();
       reset(e.currentTarget);
       if (!e.currentTarget.suppressClick) {
